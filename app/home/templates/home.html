@@ -1,220 +1,50 @@
 {% extends "base_site.html" %}
 
-{% block title %} Home {% endblock title %}
-
-{% block stylesheets %}
-  {{ super() }}
-{% endblock stylesheets %}
+{% block title %}Guided Reconciliation{% endblock %}
 
 {% block content %}
+<section class="gainz-interview gainz-guided-home" aria-labelledby="guided-home-title">
+  <header class="gainz-interview-heading">
+    <p class="gainz-question-count">Continue your guided reconciliation</p>
+    <h1 id="guided-home-title">{{ guided_interview.active_stage.question }}</h1>
+    <p>{{ guided_interview.active_stage.why }}</p>
+  </header>
 
-<div class="row">
-  <div class="col-md-12">
-    <div class="card">
-      <div class="card-header">
-        <h5 class="card-title">Gainz</h5>
-        <p class="card-category">Offline crypto accounting and cost-basis reconciliation</p>
-      </div>
-      <div class="card-body">
-        <div class="gainz-dashboard-hero gainz-dashboard-intro">
-          <div>
-            <div class="d-flex flex-wrap align-items-center mb-2">
-              <h1 class="gainz-page-title mb-0 mr-2">Guided Reconciliation</h1>
-              <span class="gainz-status-badge {{ audit_readiness.status_class }}">{{ audit_readiness.status }}</span>
-            </div>
-            <p class="mb-2">
-              Work through Gainz one step at a time: import source data, declare holdings, reconcile gaps,
-              then review and export a packet for professional review.
-            </p>
-          </div>
-        </div>
-
-        <nav class="gainz-stage-rail" aria-label="Reconciliation stages">
-          {% for step in home_progress.steps %}
-          <a
-            href="{{ url_for('home_blueprint.index', stage=step.number) }}"
-            class="gainz-stage-step is-{{ step.state }}{% if stage_context.rail_active_number == step.number %} is-selected{% endif %}{% if stage_context.preview_step_number == step.number %} is-previewed{% endif %}"
-            aria-current="{% if stage_context.rail_active_number == step.number %}step{% else %}false{% endif %}"
-          >
-            <span class="gainz-stage-number">{{ step.number }}</span>
-            <span>
-              <strong>{{ step.title }}</strong>
-              <small>{{ step.status }}</small>
-            </span>
-          </a>
-          {% endfor %}
-        </nav>
-
-        <section class="gainz-stage-workspace{% if stage_context.is_future_step %} is-preview-mode{% endif %}" aria-labelledby="current_stage_title">
-          <div class="gainz-stage-main">
-            <p class="gainz-stage-kicker">
-              {% if stage_context.is_future_step %}
-              Previewing Step {{ stage_context.selected_step.number }}; current step is {{ stage_context.current_step.number }}
-              {% else %}
-              Step {{ stage_context.selected_step.number }} of {{ stage_context.step_count }}
-              {% endif %}
-            </p>
-            <div class="d-flex flex-wrap align-items-center mb-2">
-              <h2 id="current_stage_title" class="gainz-stage-title mb-0 mr-2">
-                {% if stage_context.is_future_step %}Preview: {% endif %}
-                {{ stage_context.selected_step.title }}
-              </h2>
-              <span class="gainz-status-badge {{ stage_context.selected_status_class }}">
-                {{ stage_context.selected_step.status }}
-              </span>
-            </div>
-            <p class="gainz-stage-lede">{{ stage_context.selected_step.description }}</p>
-
-            {% if stage_context.is_future_step %}
-            <div class="gainz-stage-callout is-waiting">
-              <strong>This step is locked for now.</strong>
-              <p>
-                You can preview what comes later, but the active task is Step {{ stage_context.current_step.number }}:
-                {{ stage_context.current_step.detail }}
-              </p>
-            </div>
-            {% else %}
-            <div class="gainz-stage-callout">
-              <strong>Do this now.</strong>
-              <p>{{ stage_context.primary_action.detail }}</p>
-            </div>
-            {% endif %}
-
-            <div class="gainz-stage-actions">
-              <a class="btn btn-primary btn-round" href="{{ stage_context.primary_action.url }}">
-                {{ stage_context.primary_action.label }}
-              </a>
-              {% if stage_context.selected_step.number != stage_context.current_step.number and not stage_context.is_future_step %}
-              <a class="btn btn-outline-primary btn-round" href="{{ url_for('home_blueprint.index', stage=stage_context.current_step.number) }}">
-                Back to current step
-              </a>
-              {% endif %}
-            </div>
-          </div>
-
-          <aside class="gainz-stage-sidebar" aria-label="What this step includes">
-            <h3>In this step</h3>
-            <ul>
-              {% for task in stage_context.tasks %}
-              <li>{{ task }}</li>
-              {% endfor %}
-            </ul>
-            {% if stage_context.examples %}
-            <h3 class="gainz-stage-done-heading">Examples</h3>
-            <ul>
-              {% for example in stage_context.examples %}
-              <li>{{ example }}</li>
-              {% endfor %}
-            </ul>
-            {% endif %}
-            <h3 class="gainz-stage-done-heading">Done when</h3>
-            <ul>
-              {% for item in stage_context.done_criteria %}
-              <li>{{ item }}</li>
-              {% endfor %}
-            </ul>
-          </aside>
-        </section>
-
-        {% if not stage_context.is_future_step %}
-        <div class="gainz-stage-nav" aria-label="Stage navigation">
-          {% if stage_context.previous_stage %}
-          <a class="btn btn-outline-primary btn-round" href="{{ url_for('home_blueprint.index', stage=stage_context.previous_stage) }}">
-            Previous step
-          </a>
-          {% else %}
-          <span></span>
-          {% endif %}
-          {% if stage_context.next_stage %}
-          <a class="btn btn-outline-primary btn-round" href="{{ url_for('home_blueprint.index', stage=stage_context.next_stage) }}">
-            Next step
-          </a>
-          {% elif stage_context.next_stage_locked %}
-          <span class="btn btn-outline-secondary btn-round disabled" aria-disabled="true">
-            Next step locked
-          </span>
-          {% endif %}
-        </div>
-        {% endif %}
-
-        <details class="gainz-dashboard-details">
-          <summary>Show status details</summary>
-          <p class="mb-2">
-            <strong>Summary:</strong> {{ audit_readiness.summary }}
-          </p>
-          <p class="mb-0">
-            <strong>Next action:</strong> {{ audit_readiness.next_action }}
-          </p>
-
-          <div class="audit-readiness-grid gainz-dashboard-metrics" aria-label="Current reconciliation summary">
-            <div class="audit-readiness-item">
-              <span>Transactions</span>
-              <strong>{{ audit_readiness.metrics.transactions }}</strong>
-            </div>
-            <div class="audit-readiness-item">
-              <span>Assets</span>
-              <strong>{{ audit_readiness.metrics.assets }}</strong>
-            </div>
-            <div class="audit-readiness-item">
-              <span>Basis Links</span>
-              <strong>{{ audit_readiness.metrics.links }}</strong>
-            </div>
-            <div class="audit-readiness-item">
-              <span>Open Review Groups</span>
-              <strong>{{ audit_readiness.blocker_groups|length }}</strong>
-            </div>
-            <div class="audit-readiness-item">
-              <span>Import Warnings</span>
-              <strong>{{ audit_readiness.metrics.unresolved_import_warnings }}</strong>
-            </div>
-            <div class="audit-readiness-item">
-              <span>Tax Evidence Years</span>
-              <strong>{{ audit_readiness.metrics.tax_evidence_years_needing_review }}</strong>
-            </div>
-            <div class="audit-readiness-item">
-              <span>Work Order Open</span>
-              <strong>{{ audit_readiness.metrics.work_order_unreviewed_items }}</strong>
-            </div>
-          </div>
-
-        {% if audit_readiness.blocker_groups %}
-        <div class="gainz-home-review-queue">
-          <div class="d-flex flex-wrap justify-content-between align-items-end">
-            <div>
-              <h2 class="gainz-section-title mb-1">Review Queue</h2>
-              <p class="text-muted mb-2">Work these items from top to bottom to move toward export readiness.</p>
-            </div>
-            <div>
-              <a class="btn btn-sm btn-primary" href="{{ url_for('export_blueprint.review_queue', guided=1) }}">Start guided review</a>
-              <a class="btn btn-sm btn-outline-primary" href="{{ url_for('export_blueprint.index', guided=1) }}">Open Reports & Export</a>
-            </div>
-          </div>
-          <div class="audit-blocker-grid">
-            {% for group in audit_readiness.blocker_groups[:4] %}
-            <a class="audit-blocker-card" href="{{ group.action_url }}">
-              <span class="gainz-status-badge {{ group.status_class }}">{{ group.status }}</span>
-              <strong>{{ group.title }}</strong>
-              <p>{{ group.detail }}</p>
-              <small>
-                {% if group.count > 0 %}{{ group.count }} item{% if group.count != 1 %}s{% endif %} &middot; {% endif %}{{ group.action_label }}
-              </small>
-            </a>
-            {% endfor %}
-          </div>
-        </div>
-        {% endif %}
-        </details>
-
-        <p class="gainz-home-advice-note">
-          Gainz runs offline on this computer and does not require transaction uploads. It does not provide legal, financial, or tax advice. Validate reports and source records before filing.
-        </p>
-      </div>
+  <div class="gainz-question-panel gainz-next-task-panel">
+    <div>
+      <span class="gainz-next-task-stage">Stage {{ guided_interview.active_stage.number }} of 6</span>
+      <h2>{{ guided_interview.active_stage.title }}</h2>
+      <p>{{ audit_readiness.next_action }}</p>
     </div>
+    <a class="btn btn-primary" href="{{ guided_interview.active_stage.url }}">{{ guided_interview.active_stage.action }}</a>
   </div>
-</div>
 
-{% endblock content %}
+  <details class="gainz-interview-details gainz-home-status-details">
+    <summary>Show reconciliation status</summary>
+    <div class="gainz-status-details-body">
+      <div class="gainz-status-heading">
+        <span class="gainz-status-badge {{ audit_readiness.status_class }}">{{ audit_readiness.status }}</span>
+        <p>{{ audit_readiness.summary }}</p>
+      </div>
+      <dl class="gainz-compact-metrics">
+        <div><dt>Transactions</dt><dd>{{ audit_readiness.metrics.transactions }}</dd></div>
+        <div><dt>Assets</dt><dd>{{ audit_readiness.metrics.assets }}</dd></div>
+        <div><dt>Basis links</dt><dd>{{ audit_readiness.metrics.links }}</dd></div>
+        <div><dt>Open review groups</dt><dd>{{ audit_readiness.blocker_groups|length }}</dd></div>
+      </dl>
+      {% if audit_readiness.blocker_groups %}
+      <h2>What still needs attention</h2>
+      <ul class="gainz-status-list">
+        {% for group in audit_readiness.blocker_groups %}
+        <li><strong>{{ group.title }}</strong><span>{{ group.detail }}</span></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </div>
+  </details>
 
-{% block javascripts %}
-  {{ super() }}
-{% endblock javascripts %}
+  <p class="gainz-home-advice-note">
+    Gainz works with files stored on this computer. It does not provide legal, financial, or tax advice; review source records and professional directions before filing.
+  </p>
+</section>
+{% endblock %}

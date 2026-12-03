@@ -28,6 +28,7 @@ def register_blueprints(app):
         'import_transactions',
         'model',
         'privacy',
+        'results',
         'setting',
         'stats',
         'tax_filing_review',
@@ -91,8 +92,27 @@ def apply_themes(app):
     @app.context_processor
     def override_url_for():
         Is_admin = is_local_admin(current_user, app.config['ADMIN']['username'])
+        guided_shell = False
+        guided_interview = None
+        calculation_disclosure = None
+        guided_user_available = current_user.is_authenticated or app.config.get('LOGIN_DISABLED', False)
+        if guided_user_available and app.config.get('transactions') is not None:
+            if request.blueprint in {'auto_link_blueprint', 'stats_blueprint', 'model_blueprint',
+                                     'holdings_accounting_blueprint', 'add_links_blueprint', 'results_blueprint'}:
+                from app.services.input_integrity_service import calculation_scope
+                calculation_disclosure = calculation_scope(app.config['transactions'])
+            from app.services.guided_interview_service import (
+                build_guided_interview,
+                guided_shell_requested,
+            )
+            guided_shell = guided_shell_requested()
+            if guided_shell:
+                guided_interview = build_guided_interview(app.config['transactions'])
         return dict(url_for = _generate_url_for_theme,
                     Is_admin = Is_admin,
+                    guided_shell = guided_shell,
+                    guided_interview = guided_interview,
+                    calculation_disclosure = calculation_disclosure,
                     store_url = app.config.get('STORE_URL'),
                     support_url = app.config.get('SUPPORT_URL'),
                     btc_receive_address = app.config.get('BTC_RECEIVE_ADDRESS'))
@@ -122,6 +142,39 @@ def create_app(config, selenium=False):
     register_extensions(app)
     register_blueprints(app)
     configure_database(app)
+
+    @app.before_request
+    def keep_guided_stages_in_sequence():
+        guided_user_available = current_user.is_authenticated or app.config.get('LOGIN_DISABLED', False)
+        if not guided_user_available:
+            return None
+
+        # A generated receipt must remain reopenable even when it documents a
+        # draft created before every guided prerequisite was completed.
+        if request.endpoint in {
+            'export_blueprint.packet_success',
+            'export_blueprint.open_folder',
+            'export_blueprint.open_path',
+        }:
+            return None
+
+        from app.services.guided_interview_service import (
+            build_guided_interview,
+            guided_shell_requested,
+            guided_stage_for_request,
+        )
+        if not guided_shell_requested():
+            return None
+
+        requested_stage = guided_stage_for_request()
+        if requested_stage is None:
+            return None
+
+        interview = build_guided_interview(app.config['transactions'], requested_stage)
+        if requested_stage > interview['max_accessible_stage']:
+            return redirect(interview['active_stage']['url'])
+        return None
+
     configure_logs(app)
     apply_themes(app)
 

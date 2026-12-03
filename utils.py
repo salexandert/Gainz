@@ -8,8 +8,6 @@ import math
 from decimal import Decimal, ROUND_FLOOR
 from date_parsing import GAINZ_TZINFOS, parse_gainz_datetime
 
-os.environ['REQUESTS_CA_BUNDLE'] = "certifi/cacert.pem"
-
 # Define the timezone information
 tzinfos = GAINZ_TZINFOS
 
@@ -178,6 +176,10 @@ def get_import_economics_rows(transactions):
             ),
             "source_leg": getattr(transaction, "source_leg", ""),
             "source_notes": getattr(transaction, "source_notes", ""),
+            "source_event_type": getattr(transaction, 'source_event_type', ''),
+            "source_value_meaning": ('Transfer value, not sale proceeds' if transaction.trans_type == 'send'
+                                     else 'Incoming value; acquisition basis unconfirmed' if transaction.trans_type == 'receive'
+                                     else 'Acquisition cost' if transaction.trans_type == 'buy' else 'Disposal proceeds'),
         })
     return rows
 
@@ -228,9 +230,16 @@ def _cpa_adjustment_review(transactions, buy_uid):
 
 
 def get_form_8949_report_rows(transactions, asset=None, date_range=None, term=None):
+    from app.services.input_integrity_service import input_integrity_issues
     rows = []
+    scopes = {}
 
     for link in get_taxable_links(transactions, asset=asset, date_range=date_range):
+        scope_key = (link.symbol, link.sell.time_stamp.year)
+        if scope_key not in scopes:
+            scopes[scope_key] = input_integrity_issues(transactions, asset=scope_key[0], year=scope_key[1])
+        if scopes[scope_key]:
+            continue
         adjustment_review = _cpa_adjustment_review(
             transactions,
             getattr(link.buy, "uid", ""),
@@ -375,13 +384,13 @@ def _tax_record_needs_research(record):
 
 
 def _is_open_unfiled_tax_year(year, record):
-    filing_status = str((record or {}).get("filing_status") or "").strip().lower()
-    explicitly_filed = any(term in filing_status for term in ("filed", "amended", "accepted"))
-    return int(year) >= datetime.datetime.now().year and not explicitly_filed
+    from app.services.tax_evidence_service import tax_record_is_filed
+    return int(year) >= datetime.datetime.now().year and not tax_record_is_filed(record)
 
 
 def _record_has_confirmed_filed_totals(record):
-    return _record_has_reported_totals(record) and not _tax_record_needs_research(record)
+    from app.services.tax_evidence_service import tax_record_is_filed
+    return _record_has_reported_totals(record) and tax_record_is_filed(record)
 
 
 def _tax_alignment_status(record, differences, sell_counts, tolerance):
@@ -399,7 +408,7 @@ def _tax_alignment_status(record, differences, sell_counts, tolerance):
             "next_action": "Review the evidence note for this year, then enter filed proceeds, cost basis, and gain/loss only when confirmed from official filing records.",
         }
 
-    if not _record_has_reported_totals(record):
+    if not _record_has_confirmed_filed_totals(record):
         return {
             "status": "Needs filed totals",
             "status_class": "status-needs-declared-holdings",
@@ -448,10 +457,7 @@ def _display_money_or_blank(value):
 
 def get_tax_filing_alignment_summary(transactions, tolerance=1.0):
     totals_by_year = get_form_8949_totals_by_year(transactions)
-    reliability_failed = any(
-        str(row.get("input_reliability_status") or "").upper() == "BLOCKING"
-        for row in get_import_economics_rows(transactions)
-    )
+    from app.services.input_integrity_service import input_integrity_issues
     records_by_year = {
         int(record["year"]): record
         for record in getattr(transactions, "tax_year_records", []) or []
@@ -460,21 +466,25 @@ def get_tax_filing_alignment_summary(transactions, tolerance=1.0):
 
     rows = []
     for year in _tax_years_to_review(transactions, totals_by_year):
+        reliability_failed = bool(input_integrity_issues(transactions, year=year))
         totals = totals_by_year.get(year, _empty_form_8949_totals())
         calculated = totals["total"]
         record = records_by_year.get(year)
+        confirmed_record = record if _record_has_confirmed_filed_totals(record) else None
         sell_counts = _year_sell_review_counts(transactions, year)
         differences = {
-            "proceeds": None if reliability_failed else _money_difference(calculated["proceeds"], record.get("reported_proceeds") if record else None),
-            "cost basis": None if reliability_failed else _money_difference(calculated["cost_basis"], record.get("reported_cost_basis") if record else None),
-            "gain/loss": None if reliability_failed else _money_difference(calculated["gain_loss"], record.get("reported_gain_loss") if record else None),
+            "proceeds": None if reliability_failed else _money_difference(calculated["proceeds"], confirmed_record.get("reported_proceeds") if confirmed_record else None),
+            "cost basis": None if reliability_failed else _money_difference(calculated["cost_basis"], confirmed_record.get("reported_cost_basis") if confirmed_record else None),
+            "gain/loss": None if reliability_failed else _money_difference(calculated["gain_loss"], confirmed_record.get("reported_gain_loss") if confirmed_record else None),
+            'short-term gain/loss': None if reliability_failed else _money_difference(totals['short']['gain_loss'], (confirmed_record or {}).get('reported_short_gain_loss')),
+            'long-term gain/loss': None if reliability_failed else _money_difference(totals['long']['gain_loss'], (confirmed_record or {}).get('reported_long_gain_loss')),
         }
         if reliability_failed:
             status = {
                 "status": "Inputs not reliable",
                 "status_class": "status-needs-review",
                 "next_action": (
-                    "Correct source rows that failed quantity/value consistency checks before "
+                    "Correct source interpretation, completeness, or valuation issues before "
                     "comparing Gainz calculations with filed totals."
                 ),
             }
@@ -506,6 +516,7 @@ def get_tax_filing_alignment_summary(transactions, tolerance=1.0):
             "reported_cost_basis": record.get("reported_cost_basis") if record else None,
             "reported_gain_loss": record.get("reported_gain_loss") if record else None,
             "tax_paid": record.get("tax_paid") if record else None,
+            'tax_paid_scope': (record or {}).get('tax_paid_scope') or 'unconfirmed',
             "filing_status": record.get("filing_status", "") if record else "",
             "evidence_reference": record.get("evidence_reference", "") if record else "",
             "notes": record.get("notes", "") if record else "",
@@ -525,6 +536,17 @@ def get_tax_filing_alignment_summary(transactions, tolerance=1.0):
             "difference_gain_loss_display": _display_money_or_blank(differences["gain/loss"]),
             "has_record": record is not None,
             "payment_recorded": bool(record and record.get("tax_paid") is not None),
+            "totals_scope": (record or {}).get('totals_scope') or 'Not confirmed: may include all capital assets',
+            "short_term_comparison": {
+                'calculated': None if reliability_failed else totals['short']['gain_loss'],
+                'filed': (record or {}).get('reported_short_gain_loss'),
+                'difference': None if reliability_failed else _money_difference(totals['short']['gain_loss'], (confirmed_record or {}).get('reported_short_gain_loss')),
+            },
+            "long_term_comparison": {
+                'calculated': None if reliability_failed else totals['long']['gain_loss'],
+                'filed': (record or {}).get('reported_long_gain_loss'),
+                'difference': None if reliability_failed else _money_difference(totals['long']['gain_loss'], (confirmed_record or {}).get('reported_long_gain_loss')),
+            },
         })
 
     status_counts = {}
@@ -588,8 +610,11 @@ def get_form_8949_table_data(transactions, asset=None, date_range=None, term=Non
 
 def get_sales_report_rows(transactions, asset=None, date_range=None):
     links_by_sell = {}
+    supported_sells = {row['sell_uid'] for row in get_form_8949_report_rows(transactions, asset=asset, date_range=date_range)}
 
     for link in get_taxable_links(transactions, asset=asset, date_range=date_range):
+        if link.sell.uid not in supported_sells:
+            continue
         links_by_sell.setdefault(link.sell.uid, {"sell": link.sell, "links": []})
         links_by_sell[link.sell.uid]["links"].append(link)
 
@@ -1080,8 +1105,8 @@ def _audit_readiness_groups(
             "Inputs not reliable",
             "status-needs-review",
             (
-                f"{_count_label(len(input_reliability_rows), 'imported row')} failed the "
-                "quantity/value consistency check. Correct or re-import the source before "
+                f"{_count_label(len(input_reliability_rows), 'source row')} needs interpretation, "
+                "completeness, or value review. Correct or re-import the source before "
                 "reviewing holdings, FIFO, or tax totals."
             ),
             "Review failed rows",
@@ -1223,7 +1248,10 @@ def _audit_readiness_groups(
             "/tax_filing_review/",
         ))
 
-    return groups
+    order = {'import': 0, 'input_reliability': 1, 'import_economics': 2,
+             'source_overlaps': 3, 'import_warnings': 4, 'missing_basis': 5,
+             'holdings': 6, 'tax_evidence': 7, 'form_8949': 8}
+    return sorted(groups, key=lambda group: order.get(group.get('key'), 9))
 
 
 def _primary_readiness_action(blocker_groups, is_ready):
@@ -1348,10 +1376,8 @@ def get_audit_readiness_summary(transactions):
     warning_rows = _import_warning_review_rows(import_warnings, transactions=transactions)
     unresolved_warning_rows = _unresolved_import_warning_rows(transactions)
     import_economics_rows = get_import_economics_rows(transactions)
-    input_reliability_rows = [
-        row for row in import_economics_rows
-        if str(row.get("input_reliability_status") or "").upper() == "BLOCKING"
-    ]
+    from app.services.input_integrity_service import input_integrity_issues, calculation_scope
+    input_reliability_rows = input_integrity_issues(transactions)
     economics_warning_rows = [
         row for row in import_economics_rows
         if str(row.get("economic_warning") or "").strip()
@@ -1389,6 +1415,14 @@ def get_audit_readiness_summary(transactions):
     })
     blockers = []
     warnings = []
+    from app.services.packet_plan_service import transaction_source_inventory
+    missing_source_files = [row for row in transaction_source_inventory(transactions)
+                            if row['status'] == 'MISSING']
+    if missing_source_files:
+        warnings.append(
+            f"{len(missing_source_files)} imported source file(s) unavailable. "
+            "Restore the original files before a complete professional handoff; draft output lists the missing paths."
+        )
 
     if len(getattr(transactions, "transactions", [])) == 0:
         blockers.append("Import transactions before generating an audit packet.")
@@ -1396,7 +1430,7 @@ def get_audit_readiness_summary(transactions):
     if input_reliability_rows:
         blockers.append(
             f"Inputs not reliable: {_count_label(len(input_reliability_rows), 'source row')} "
-            "failed quantity/value consistency checks. Tax totals are suppressed until corrected."
+            "needs interpretation, completeness, or value review. Tax totals are suppressed until corrected."
         )
 
     if assets_needing_holdings:
@@ -1460,6 +1494,13 @@ def get_audit_readiness_summary(transactions):
         form_8949_totals,
         stats_rows,
     )
+    if missing_source_files:
+        blocker_groups.insert(0, _readiness_group(
+            'missing_source_files', 'Original source files unavailable', len(missing_source_files),
+            'Needs source records', 'status-needs-review',
+            'Restore the original imported files. Saved transactions are retained, but unavailable files cannot be copied or independently checked.',
+            'Review source files', '/import_transactions/?expert=1#source-review',
+        ))
     primary_action = _primary_readiness_action(blocker_groups, is_ready)
     summary_text = _readiness_summary_text(blocker_groups, blockers, warnings, is_ready)
 
@@ -1517,6 +1558,7 @@ def get_audit_readiness_summary(transactions):
         "import_warning_rows": warning_rows,
         "unresolved_import_warning_rows": unresolved_warning_rows,
         "missing_records": {
+            "source_files": missing_source_files,
             "input_reliability": input_reliability_rows,
             "basis": missing_basis_rows,
             "basis_summary": _missing_basis_summary_rows(missing_basis_rows),
@@ -1569,6 +1611,7 @@ def get_audit_readiness_summary(transactions):
             "failed_rows": input_reliability_rows,
             "calculated_totals_suppressed": bool(input_reliability_rows),
         },
+        "calculation_scope": calculation_scope(transactions),
         "form_8949_totals": form_8949_totals,
         "packet_includes": [
             "Excel workbook with transactions, stats, links, sales, and 8949 sheets",
@@ -1684,9 +1727,7 @@ def get_stats_table_data(transactions):
 
         profit_loss = 0.0
 
-        for link in links:
-            if link.symbol == asset:
-                profit_loss += link.profit_loss
+        profit_loss = sum(row['gain_loss'] for row in get_form_8949_report_rows(transactions, asset=asset))
 
         for trans in transactions:
             if trans.symbol != asset:
@@ -1702,8 +1743,6 @@ def get_stats_table_data(transactions):
                 total_sold_quantity += trans.quantity
                 total_sold_unlinked_quantity += trans.unlinked_quantity
                 total_sold_usd += trans.tax_usd_total
-                if trans.unlinked_quantity > 0:
-                    profit_loss += trans.prorated_tax_usd(trans.unlinked_quantity)
 
             elif trans.trans_type.lower() == "send":
                 total_sent_quantity += trans.quantity
@@ -1711,11 +1750,10 @@ def get_stats_table_data(transactions):
             elif trans.trans_type.lower() == "receive":
                 total_received_quantity += trans.quantity
 
-        if not any(link.symbol == asset for link in links):
-            profit_loss = total_sold_usd
-
-            # print(f"Total Sold in usd: {total_sold_usd}")
-            # print(f"Trans USD Total {trans.usd_total}")
+        from app.services.input_integrity_service import calculation_scope
+        scope = calculation_scope(transactions, asset=asset)
+        profit_label = ('Withheld: source repair needed' if scope['source_issue_count']
+                        else currency(profit_loss) + (' (supported portion only)' if scope['sales_missing_basis_count'] else ''))
 
         holdings = "N/A"
 
@@ -1738,11 +1776,12 @@ def get_stats_table_data(transactions):
                 "symbol": f"{asset}",
                 "total_purchased_quantity": format_quantity(total_purchased_quantity),
                 "total_purchased_unlinked_quantity": format_quantity(total_purchased_unlinked_quantity),
-                "total_purchased_usd": "${:,.2f}".format(total_purchased_usd),
+                "total_purchased_usd": 'Withheld: source repair needed' if scope['source_issue_count'] else "${:,.2f}".format(total_purchased_usd),
                 "total_sold_quantity": format_quantity(total_sold_quantity),
                 "total_sold_unlinked_quantity": format_quantity(total_sold_unlinked_quantity),
-                "total_sold_usd": "${:,.2f}".format(total_sold_usd),
-                "total_profit_loss": "${:,.2f}".format(profit_loss),
+                "total_sold_usd": 'Withheld: source repair needed' if scope['source_issue_count'] else "${:,.2f}".format(total_sold_usd),
+                "total_profit_loss": profit_label,
+                "calculation_scope": scope['status'],
                 "total_sent_quantity": format_quantity(total_sent_quantity),
                 "total_received_quantity": format_quantity(total_received_quantity),
                 "holdings": format_quantity(holdings) if holdings != "N/A" else holdings
@@ -1838,11 +1877,12 @@ def get_linked_table_data(transactions, asset, date_range):
     # print(f" {asset} len of links {len(links)}")
 
     # Get linked Table Data
+    from app.services.input_integrity_service import input_integrity_issues
     linked_table_data = []
     for link in links:
         linked_table_data.append([
             link.quantity,
-            "${:,.2f}".format(link.profit_loss),
+            ('Withheld: source repair needed' if input_integrity_issues(transactions, asset=link.symbol) else "${:,.2f}".format(link.profit_loss)),
             td_format(link.holding_duration),
             link.buy.time_stamp,
             link.buy.quantity,
@@ -2104,10 +2144,48 @@ def get_stats_table_data_range(transactions, date_range=None):
 
                 })
 
+            from app.services.input_integrity_service import input_integrity_issues, calculation_scope
+            scope = calculation_scope(transactions, asset=asset)
+            stats_table_data[-1]['calculation_scope'] = scope['status']
+            stats_table_data[-1]['excluded_quantities'] = scope['excluded_quantities']
+            if input_integrity_issues(transactions, asset=asset):
+                for key in ('profit_loss_total', 'profit_loss_short', 'profit_loss_long',
+                            'proceeds_short', 'cost_basis_short', 'gain_short',
+                            'proceeds_long', 'cost_basis_long', 'gain_long'):
+                    stats_table_data[-1][key] = 'Withheld: source repair needed'
+
 
     return stats_table_data
 
+def get_review_balance_context(transactions):
+    import json
+    scopes = [row for row in getattr(transactions, 'tax_evidence_records', []) or []
+              if row.get('evidence_type') == 'review_scope']
+    if not scopes:
+        return {}
+    latest = max(enumerate(scopes), key=lambda pair: (str(pair[1].get('updated_at') or ''), pair[0]))[1]
+    try:
+        context = json.loads(latest.get('notes') or '{}')
+        return context if isinstance(context, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def _within_balance_cutoff(transaction, context):
+    cutoff = context.get('balance_cutoff')
+    return not cutoff or transaction.time_stamp.date().isoformat() <= cutoff
+
+
+def _lot_quantity_at_cutoff(transaction, context):
+    if not context.get('balance_cutoff'):
+        return transaction.unlinked_quantity
+    used = sum(link.quantity for link in transaction.links if
+               _within_balance_cutoff(getattr(link, 'sell', None) or getattr(link, 'receive', None) or transaction, context))
+    return max(transaction.quantity - used, 0)
+
+
 def get_current_holdings_lots(transactions, asset=None):
+    context = get_review_balance_context(transactions)
     declared_holdings = transactions.get_holdings(asset) if asset and hasattr(transactions, "get_holdings") else None
     allocation_remaining = declared_holdings
     lots = []
@@ -2121,8 +2199,10 @@ def get_current_holdings_lots(transactions, asset=None):
 
         if trans.trans_type not in ("buy", "receive"):
             continue
+        if not _within_balance_cutoff(trans, context):
+            continue
 
-        remaining_quantity = trans.unlinked_quantity
+        remaining_quantity = _lot_quantity_at_cutoff(trans, context)
         if remaining_quantity <= 0.000000001:
             continue
 
@@ -2143,8 +2223,16 @@ def get_current_holdings_lots(transactions, asset=None):
             estimated_held_quantity = min(remaining_quantity, allocation_remaining)
             allocation_remaining -= estimated_held_quantity
 
-        cost_basis = estimated_held_quantity * trans.usd_spot
-        original_cost = trans.quantity * trans.usd_spot
+        cost_basis = (
+            trans.prorated_tax_usd(estimated_held_quantity)
+            if hasattr(trans, "prorated_tax_usd")
+            else estimated_held_quantity * trans.usd_spot
+        )
+        original_cost = (
+            trans.tax_usd_total
+            if hasattr(trans, "tax_usd_total")
+            else trans.quantity * trans.usd_spot
+        )
 
         table_data.append({
             "asset": trans.symbol,
@@ -2156,6 +2244,7 @@ def get_current_holdings_lots(transactions, asset=None):
             "estimated_basis": cost_basis,
             "original_basis": original_cost,
             "source": trans.source,
+            "input_reliability_status": getattr(trans, "input_reliability_status", "NOT_CHECKED"),
         })
 
     table_data.sort(key=lambda row: (row["asset"], comparable_datetime(row["acquired_at"])))
@@ -2201,6 +2290,11 @@ def get_default_asset_spot(transactions, asset):
 
 
 def get_unrealized_chart_data(transactions, asset, current_usd_spot=None):
+    from app.services.input_integrity_service import calculation_scope
+    scope = calculation_scope(transactions, asset=asset)
+    if scope['source_issue_count'] or get_review_balance_context(transactions).get('balance_unverified'):
+        return {'current_usd_spot': current_usd_spot, 'points': [], 'calculation_scope': scope,
+                'status': 'Withheld: source or dated balance evidence needs review'}
     current_spot = parse_float_value(current_usd_spot)
     if current_spot is None or current_spot <= 0:
         current_spot = get_default_asset_spot(transactions, asset)
@@ -2238,7 +2332,10 @@ def get_unrealized_chart_data(transactions, asset, current_usd_spot=None):
 
 
 def get_holdings_reconciliation(transactions, asset):
+    context = get_review_balance_context(transactions)
     declared_holdings = transactions.get_holdings(asset) if hasattr(transactions, "get_holdings") else None
+    if context.get('balance_unverified'):
+        declared_holdings = None
     totals = {
         "buy": 0.0,
         "sell": 0.0,
@@ -2247,7 +2344,7 @@ def get_holdings_reconciliation(transactions, asset):
     }
 
     for trans in transactions:
-        if trans.symbol == asset and trans.trans_type in totals:
+        if trans.symbol == asset and trans.trans_type in totals and _within_balance_cutoff(trans, context):
             totals[trans.trans_type] += trans.quantity
 
     expected_holdings = totals["buy"] - totals["sell"]
@@ -2255,8 +2352,8 @@ def get_holdings_reconciliation(transactions, asset):
     lot_quantity = 0.0
 
     for trans in transactions:
-        if trans.symbol == asset and trans.trans_type in ("buy", "receive"):
-            lot_quantity += max(trans.unlinked_quantity, 0.0)
+        if trans.symbol == asset and trans.trans_type in ("buy", "receive") and _within_balance_cutoff(trans, context):
+            lot_quantity += max(_lot_quantity_at_cutoff(trans, context), 0.0)
 
     if declared_holdings is None:
         difference = None
@@ -2306,6 +2403,8 @@ def get_holdings_reconciliation(transactions, asset):
         "status": status,
         "next_action": next_action,
         "lot_allocation_method": allocation_method,
+        "balance_cutoff": context.get('balance_cutoff'),
+        "balance_unverified": bool(context.get('balance_unverified')),
     }
 
 
@@ -2507,6 +2606,7 @@ def _holdings_reconciliation_interpretation(reconciliation):
 
 
 def get_holdings_difference_breakdown(transactions, asset):
+    context = get_review_balance_context(transactions)
     asset = str(asset or "").upper()
     reconciliation = get_holdings_reconciliation(transactions, asset)
     declared_holdings = reconciliation["declared_holdings"]
@@ -2520,7 +2620,7 @@ def get_holdings_difference_breakdown(transactions, asset):
         [
             trans
             for trans in transactions
-            if trans.symbol == asset and trans.trans_type in ("buy", "sell", "send", "receive")
+            if trans.symbol == asset and trans.trans_type in ("buy", "sell", "send", "receive") and _within_balance_cutoff(trans, context)
         ],
         key=lambda trans: comparable_datetime(trans.time_stamp),
     )
@@ -3014,6 +3114,7 @@ def get_all_links_table_data(transactions, asset):
             ])
 
 
+    from app.services.input_integrity_service import input_integrity_issues
     table_data = []
 
     for link in links:
@@ -3027,7 +3128,7 @@ def get_all_links_table_data(transactions, asset):
             link.quantity,
             "${:,.2f}".format(link.proceeds),
             "${:,.2f}".format(link.cost_basis),
-            "${:,.2f}".format(link.profit_loss)
+            'Withheld: source repair needed' if input_integrity_issues(transactions, asset=link.symbol) else "${:,.2f}".format(link.profit_loss)
         ])
 
 

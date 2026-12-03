@@ -22,9 +22,11 @@ The missing-basis demo uses only the synthetic file [`demo_data/coinbase_partial
 - Private offline workflow: runs locally on your machine without requiring a hosted account or transaction-history upload.
 - Privacy-oriented: imported files, saved revisions, reports, and audit packets stay on your machine unless you choose to share exports.
 - Reconciliation-focused: designed to help explain messy crypto history, not just produce a final number.
+- Declared-holdings estimate: Reports & Export shows the estimated current value of declared holdings, remaining Buy-lot cost and preserved USD acquisition fees, gain/loss for the supported quantity, and a separate conservative estimate that treats only unsupported basis as `$0`. A generic Receive is not proof of cost, and the estimate never changes Form 8949 or tax packet totals.
 - Professional-direction workflow: records proceeds and basis separately, requires evidence, named professional direction, a before/after preview, and explicit confirmation before an applied missing-basis treatment updates the exact sale, Form 8949 rows, readiness, and packet workpaper. Gainz does not verify professional identity or credentials.
 - No inferred disposals: Gainz does not convert sends based on age, holdings differences, or an assumed quantity. A specific send must be selected and supported before it can become a disposition.
 - Spreadsheet-friendly: exports Excel reports, Form 8949-style sheets, transaction history, and audit packets.
+- CPA handoff brief: packet preview and `CPA_REVIEW_BRIEF.md` summarize year-specific calculation limits, filing evidence, and open record requests. Unavailable imported source files are listed explicitly and keep output draft-only; reference-only evidence still requires a separate secure handoff.
 
 ## What Gainz Is Not
 
@@ -73,6 +75,8 @@ If an exchange changes its CSV columns or adds a new transaction type, open a pa
 
 ## Quick Start With Packaged Builds
 
+Source development and packaging require Python 3.10 or newer. Install the current `requirements.txt` in that environment before building; the supported urllib3 security release no longer supports Python 3.9.
+
 Public desktop packages are linked from the website download page with version, checksum, and SmartScreen notes:
 
 - Download page: <https://cryptogainz.store/download/>
@@ -113,16 +117,16 @@ From a source checkout, you can return to local account setup with `python .\scr
 ## Common Workflow
 
 1. Learn the cost-basis question and collect source files.
-2. Start on **Dashboard** and use **Guided Reconciliation** as the control center.
-3. Open **Import** from Guided Reconciliation, then use **Try Demo Data** or upload one CSV at a time.
-4. Add source-backed manual rows from the collapsed **Add manual rows** section when a CSV is missing known buys or sells.
-5. Continue to **Reconcile** after the source files for the review pass are loaded.
-6. Declare current holdings in **Reconcile** before deeper basis work unless Guided Reconciliation points somewhere else.
-7. Review import warnings, source overlaps, and transfer questions that affect the reconciliation.
-8. Let Gainz apply default FIFO basis links automatically. If acquisition records still cannot be found, use the Guided Review Queue Professional Resolution Worksheet. First select a treatment, then review its exact Form 8949 impact, and only then apply it. A CPA, EA, or tax professional may direct the conservative `$0`-basis short-term fallback for only the unresolved quantity; Gainz leaves the unknown acquisition date blank, records that the assumption may overstate tax, and keeps the action reversible.
-9. Open **Tax Evidence**, build the year-by-year tax evidence inventory, and confirm or mark suggested filed totals for research.
-10. Open **Reports & Export**, then use **Start guided review** to work unresolved items one at a time.
-11. Review packet preview, generate the workbook or audit packet, then use the packet success screen to copy the packet path, open the output folder, and review the first files.
+2. Start on **Dashboard** and follow the six-stage Guided Reconciliation progress line. Detailed tools remain available in Expert mode.
+3. **Source Files:** try synthetic demo data or upload one CSV at a time. Review source counts, import warnings, and possible overlaps before trusting calculations. Use source-backed manual rows only when needed.
+4. **Current Holdings:** enter supported quantities and their date/cutoff. If a balance cannot be verified, leave it unknown and use the research path rather than inventing zero.
+5. **Resolve Gaps:** work through one missing-basis, transfer, or holdings question at a time. Gainz applies FIFO automatically; it does not infer a sale from a withdrawal's monetary value.
+6. If acquisition records cannot be found, use the Professional Resolution Worksheet: select a supported treatment, review its exact calculation impact, then explicitly apply it. A professional may direct a conservative `$0`-basis treatment for the unresolved quantity; Gainz records the assumptions and keeps the action reversible. It does not verify professional credentials.
+7. **Tax Evidence:** review each year and distinguish filing proof, full-return detail, confirmed totals, and payment evidence. Uncertain suggestions remain research items, not confirmed filed numbers.
+8. **Results:** review calculation scope and Current Holdings Estimate. Enter current prices manually to remain offline, explicitly consent to a public-price request, or skip current valuation.
+9. **Export:** review readiness, choose the local destination and output type, and inspect packet contents before generation. Unresolved output requires explicit draft acknowledgement.
+10. Review **CPA_REVIEW_BRIEF.md** for each year's limitations and records to request. Missing original sources remain disclosed; reference-only evidence is not delivered to another computer with the packet.
+11. Use the packet success screen to copy the packet path or CPA summary and open the output folder. Review source files and assumptions before filing.
 
 For a complete click-by-click guide, see [Using Gainz from import to audit packet](docs/user-walkthrough.md).
 
@@ -190,7 +194,7 @@ When a product change affects public documentation, update `docs/` first. Regene
 
 Gainz is free to run locally. If it saves you time, helps you organize a tax review, or gives you a clearer audit packet, donations help keep the project moving without requiring a hosted service.
 
-- Donate: <https://cash.app/$SAl3xander>
+- [Support Gainz with an optional donation](https://cryptogainz.store/donations/). Gainz is free to download and use.
 - BTC: `bc1q5ptf8aylwauthxr80x60k554c3xdv2lpe046t4`
 - Website: <https://cryptogainz.store>
 

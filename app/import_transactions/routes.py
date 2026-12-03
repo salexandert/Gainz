@@ -1,5 +1,5 @@
 from . import blueprint
-from flask import Flask, render_template, session, redirect, url_for, session, request, current_app
+from flask import Flask, render_template, session, redirect, url_for, request, current_app
 from flask_wtf import FlaskForm
 from flask_login import login_required, current_user
 from wtforms import (SelectField,StringField,
@@ -21,7 +21,7 @@ from datetime import date, datetime, time
 from flask import Blueprint, request
 from transactions import Transactions
 from date_parsing import parse_gainz_datetime
-from app.services.import_service import ImportService
+from app.services.import_service import ImportService, SourceFilenameConflict
 from app.services.auto_link_service import AutoLinkService, public_auto_link_result
 from app.services.import_warning_service import (
     clear_import_warnings_for_source,
@@ -29,6 +29,11 @@ from app.services.import_warning_service import (
     unresolved_import_warning_rows,
 )
 from app.services.source_overlap_service import detect_source_overlaps, sources_with_overlaps
+from app.services.guided_interview_service import (
+    build_guided_interview,
+    guided_sources_complete,
+    mark_guided_sources_complete,
+)
 from runtime_paths import resource_dir
 
 import_transactions_bp = Blueprint('import_transactions', __name__)
@@ -190,9 +195,17 @@ def _data_source_summary(transactions):
     source_counter = Counter()
     type_counter = Counter()
     source_ranges = {}
+    source_transaction_count = 0
 
     for transaction in getattr(transactions, "transactions", []):
-        source = getattr(transaction, "source", "") or "Manual / Unknown"
+        source = str(getattr(transaction, "source", "") or "").strip()
+        if source.startswith("Gainz professional basis adjustment "):
+            continue
+        documented_prefix = "Gainz professional documented disposition from "
+        if source.startswith(documented_prefix):
+            source = source[len(documented_prefix):].strip()
+        source = source or "Manual / Unknown"
+        source_transaction_count += 1
         source_counter[source] += 1
         type_counter[getattr(transaction, "trans_type", "unknown")] += 1
         timestamp = getattr(transaction, "time_stamp", None)
@@ -243,11 +256,24 @@ def _data_source_summary(transactions):
         })
 
     import_warnings = getattr(transactions, "import_warnings", []) or []
+    from app.services.input_integrity_service import input_integrity_issues
+    from app.services.source_controls_service import source_coverage
+    integrity_issues = input_integrity_issues(transactions)
+    coverage = source_coverage(transactions)
+    row_accounting = {
+        key: sum(source.get("row_counts", {}).get(key, 0) for source in coverage)
+        for key in ("imported", "intentional", "duplicate", "unresolved")
+    }
+    row_accounting["unavailable_sources"] = sum("row_counts" not in source for source in coverage)
     warning_rows = import_warning_review_rows(import_warnings, transactions=transactions)
     unresolved_warning_rows = unresolved_import_warning_rows(transactions)
+    unreviewed_warning_rows = [row for row in warning_rows if not row.get("decision")]
     all_economics_rows = get_import_economics_rows(transactions)
     economics_rows = []
     for row in reversed(all_economics_rows):
+        economics_source = str(row.get("source_file") or "")
+        if economics_source.startswith("Gainz professional basis adjustment "):
+            continue
         timestamp = row.get("date")
         if hasattr(timestamp, "strftime"):
             timestamp = timestamp.strftime("%Y-%m-%d %H:%M:%S")
@@ -259,8 +285,10 @@ def _data_source_summary(transactions):
             "source_row": row.get("source_row") or "N/A",
             "total_label": (
                 "Total cost"
-                if trans_type in {"buy", "receive"}
-                else "Net proceeds" if trans_type in {"sell", "send"} else "Net USD value"
+                if trans_type == 'buy'
+                else 'Source incoming value (basis unconfirmed)' if trans_type == 'receive'
+                else 'Source transfer value (not proceeds)' if trans_type == 'send'
+                else "Net proceeds" if trans_type == 'sell' else "Net USD value"
             ),
         })
         if len(economics_rows) >= 12:
@@ -273,7 +301,7 @@ def _data_source_summary(transactions):
         import_receipts.append(display_receipt)
 
     return {
-        "transaction_count": len(getattr(transactions, "transactions", [])),
+        "transaction_count": source_transaction_count,
         "asset_count": len(getattr(transactions, "assets", set())),
         "link_count": len(getattr(transactions, "links", set())),
         "source_count": len(sources),
@@ -290,19 +318,19 @@ def _data_source_summary(transactions):
         "import_warning_rows": warning_rows,
         "unresolved_import_warning_rows": unresolved_warning_rows,
         "unresolved_import_warning_count": len(unresolved_warning_rows),
+        "unreviewed_import_warning_rows": unreviewed_warning_rows,
+        "unreviewed_import_warning_count": len(unreviewed_warning_rows),
         "import_economics_count": len(all_economics_rows),
         "import_economics_warning_count": sum(
             1
             for row in all_economics_rows
             if str(row.get("economic_warning") or "").strip()
         ),
-        "input_reliability_failure_count": sum(
-            1
-            for row in all_economics_rows
-            if str(row.get("input_reliability_status") or "").upper() == "BLOCKING"
-        ),
+        "input_reliability_failure_count": len(integrity_issues),
+        "input_integrity_issues": integrity_issues,
         "import_receipts": import_receipts,
         "import_receipt_count": len(getattr(transactions, "import_receipts", []) or []),
+        "row_accounting": row_accounting,
         "import_economics_rows": economics_rows,
     }
 
@@ -336,6 +364,8 @@ def _public_import_result(result):
 def _public_import_response(transactions, result):
     public_result = _public_import_result(result)
     public_result["data_summary"] = _data_source_summary(transactions)
+    if not result.get('mapping_required') and not result.get('native_preview_required'):
+        public_result['revision'] = transactions.revision_num
     return public_result
 
 
@@ -427,6 +457,7 @@ def import_wizard():
     manual_trans = ManualTransaction()
     current_holdings = CurrentHoldings()
     guided_import = str(request.args.get("guided") or "").lower() in ("1", "true", "yes")
+    guided_add_source = guided_import and str(request.args.get("add") or "").lower() in ("1", "true", "yes")
 
     if 'current_holdings' not in session:
         session['current_holdings'] = []
@@ -438,23 +469,26 @@ def import_wizard():
             file = request.files['file']
             if file and file.filename:
                 review_columns = request.form.get("review_columns") in ("1", "true", "on", "yes")
+                session.pop("pending_import_file_path", None)
+                old_payload = session.pop("pending_import_payload_path", None)
+                if old_payload:
+                    try:
+                        os.remove(old_payload)
+                    except FileNotFoundError:
+                        pass
                 try:
                     result = ImportService(current_app.config['UPLOAD_FOLDER']).import_upload(
                         file,
                         transactions,
                         review_columns=review_columns,
                     )
+                except SourceFilenameConflict as exc:
+                    return jsonify({"error": str(exc)}), 409
                 except Exception:
                     return _import_error_response("uploaded CSV")
                 if result.get("mapping_required") or result.get("native_preview_required"):
                     session["pending_import_file_path"] = result["file_path"]
                     if result.get("_prepared_payload_path"):
-                        old_payload = session.get("pending_import_payload_path")
-                        if old_payload and old_payload != result["_prepared_payload_path"]:
-                            try:
-                                os.remove(old_payload)
-                            except OSError:
-                                pass
                         session["pending_import_payload_path"] = result["_prepared_payload_path"]
                 else:
                     result = _ensure_fifo_after_data_change(
@@ -541,7 +575,40 @@ def import_wizard():
         save_summary=_current_save_summary(transactions),
         data_summary=_data_source_summary(transactions),
         guided_import=guided_import,
+        guided_add_source=guided_add_source,
+        guided_sources_complete=guided_sources_complete(transactions),
     )
+
+
+@blueprint.route('/guided/complete_sources', methods=['POST'])
+@login_required
+def complete_guided_sources():
+    transactions = current_app.config['transactions']
+    summary = _data_source_summary(transactions)
+    if not summary["transaction_count"]:
+        return redirect(url_for('import_transactions_blueprint.import_wizard', guided=1))
+    if summary["unreviewed_import_warning_count"] or summary["input_reliability_failure_count"]:
+        return redirect(url_for(
+            'import_transactions_blueprint.import_wizard',
+            guided=1,
+            source_status='review_required',
+        ))
+
+    mark_guided_sources_complete(transactions)
+    interview = build_guided_interview(transactions)
+    return redirect(interview["active_stage"]["url"])
+
+
+@blueprint.route('/guided/research', methods=['POST'])
+@login_required
+def continue_research():
+    session['gainz_research_mode'] = True
+    return_to = request.form.get('return_to', '')
+    if return_to.startswith('/') and not return_to.startswith('//') and '\\' not in return_to:
+        session['gainz_research_return'] = return_to
+    session.modified = True
+    destination = request.form.get('destination')
+    return redirect(url_for('export_blueprint.index' if destination == 'packet' else 'tax_filing_review_blueprint.index', guided=1))
 
 
 @blueprint.route('/mapping_preview', methods=['POST'])
@@ -713,14 +780,71 @@ def import_warning_review():
     if warning not in (getattr(transactions, "import_warnings", []) or []):
         return jsonify({"error": "That warning is not part of the current save."}), 404
 
-    transactions.set_import_warning_review(warning, decision=decision, note=note)
-    save_path = transactions.save(description="Reviewed import warning")
+    group = next(row for row in import_warning_review_rows(
+        transactions.import_warnings, transactions=transactions
+    ) if warning in row.get('raw_warnings', [row['raw']]))
+    from app.services.import_warning_service import IMPORT_WARNING_DECISIONS
+    if decision not in IMPORT_WARNING_DECISIONS or decision == 'cleared_by_source_update':
+        return jsonify({'error': 'Choose one of the displayed review decisions.'}), 400
+    if decision == 'true_zero_value_transfer' and group.get('row_type') != 'Send':
+        return jsonify({'error': 'Only an outgoing transfer can use this decision. Incoming assets still need origin and acquisition-cost evidence.'}), 400
+    previous_reviews = list(getattr(transactions, 'import_warning_reviews', []) or [])
+    try:
+        for related in group.get('raw_warnings', [warning]):
+            transactions.set_import_warning_review(related, decision=decision, note=note)
+        save_path = transactions.save(description="Reviewed source event and related import concerns")
+    except Exception:
+        transactions.import_warning_reviews = previous_reviews
+        current_app.logger.exception('Import warning decision could not be saved')
+        return jsonify({'error': 'The decision was not saved. Your note is still on this page; retry after checking local save permissions.'}), 500
 
     return jsonify({
         "message": "Import warning review decision saved.",
         "save_path": save_path,
         "data_summary": _data_source_summary(transactions),
         "save_summary": _current_save_summary(transactions, refresh=True),
+        "revision": transactions.revision_num,
+        "concerns_reviewed": group.get('concern_count', 1),
     })
+
+
+@blueprint.route('/source_repairs', methods=['GET', 'POST'])
+@login_required
+def source_repairs():
+    from app.services.source_repair_service import source_repair_candidates, apply_source_repair
+    transactions = current_app.config['transactions']
+    receipt = None
+    error = None
+    if request.method == 'POST':
+        try:
+            receipt = apply_source_repair(transactions, request.form.get('repair_id'))
+        except ValueError as exc:
+            error = str(exc)
+        except OSError:
+            error = 'No correction was applied. Check local save permissions, then retry.'
+    changed_sources = []
+    return render_template('source_repairs.html', candidates=source_repair_candidates(transactions, changed_sources),
+                           changed_sources=changed_sources,
+                           receipt=receipt, error=error, guided=request.values.get('guided') == '1')
+
+
+@blueprint.route('/source_controls', methods=['GET', 'POST'])
+@login_required
+def source_controls():
+    from app.services.source_controls_service import source_coverage, duplicate_candidates, record_duplicate_decision
+    transactions = current_app.config['transactions']
+    receipt = None
+    error = None
+    if request.method == 'POST':
+        try:
+            receipt = record_duplicate_decision(transactions, request.form.get('item_id'),
+                                                request.form.get('decision'), request.form.get('note'))
+        except ValueError as exc:
+            error = str(exc)
+        except OSError:
+            error = 'The decision was not saved. Check local save permissions, then retry.'
+    return render_template('source_controls.html', coverage=source_coverage(transactions),
+                           candidates=duplicate_candidates(transactions), receipt=receipt, error=error,
+                           guided=request.values.get('guided') == '1', pending_note=request.form.get('note', ''))
 
 

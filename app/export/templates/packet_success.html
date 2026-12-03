@@ -8,6 +8,79 @@
 
 {% block content %}
 
+{% if request.args.get('guided') %}
+<section class="gainz-interview" aria-labelledby="packet-success-title">
+  <header class="gainz-interview-heading">
+    <p class="gainz-question-count">Stage 6: Export complete</p>
+    <h1 id="packet-success-title">Your audit packet was generated</h1>
+    <p>{{ packet.summary }}</p>
+  </header>
+
+  {% if open_request == 'folder' %}
+  <div class="gainz-inline-success" role="status">Gainz asked Windows to open the packet folder.</div>
+  {% elif open_request == 'readme' %}
+  <div class="gainz-inline-success" role="status">Gainz asked Windows to open README_FIRST.</div>
+  {% endif %}
+
+  {% if not packet.packet_exists %}
+  <div class="gainz-inline-error" role="alert">Gainz cannot confirm that this packet folder still exists. Check the output folder and generate it again if needed.</div>
+  {% endif %}
+
+  <div class="gainz-question-panel gainz-packet-receipt">
+    <div class="gainz-packet-receipt-status">
+      <span class="gainz-status-badge {{ packet.status_class }}">{{ packet.status }}</span>
+      <strong>{% if packet.is_draft %}Draft packet{% else %}Reconciliation-complete packet{% endif %}</strong>
+    </div>
+    <dl>
+      <div><dt>Packet folder</dt><dd><code>{{ packet.packet_path }}</code></dd></div>
+      <div><dt>Files copied</dt><dd>{{ packet.copied_files_count }}</dd></div>
+      <div><dt>Evidence referenced only</dt><dd>{{ packet.reference_only_files_count }}</dd></div>
+      <div><dt>Missing evidence paths</dt><dd>{{ packet.missing_evidence_count }}</dd></div>
+      <div><dt>Missing original transaction files</dt><dd>{{ packet.missing_transaction_source_count }}</dd></div>
+    </dl>
+    {% if packet.open_blocker_groups %}
+    <div class="gainz-inline-note">
+      <strong>This remains a draft because:</strong>
+      <ul>
+        {% for group in packet.open_blocker_groups %}<li>{{ group.title }}{% if group.count %}: {{ group.count }} item{% if group.count != 1 %}s{% endif %}{% endif %}</li>{% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+  </div>
+
+  <details class="gainz-interview-details">
+    <summary>What should I review first?</summary>
+    <ol>{% for item in packet.review_first %}<li>{{ item }}</li>{% endfor %}</ol>
+  </details>
+
+  <details class="gainz-interview-details">
+    <summary>Review material inputs and assumptions</summary>
+    {% if packet.material_assumptions %}
+    <div class="gainz-assumption-list">
+      {% for assumption in packet.material_assumptions %}
+      <article><span>{{ assumption.category }} · {{ assumption.status }}</span><strong>{{ assumption.title }}</strong><p>{{ assumption.detail }}</p></article>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p>No material calculation assumptions were recorded.</p>
+    {% endif %}
+  </details>
+
+  <textarea id="packet_path_copy" class="gainz-copy-source" readonly>{{ packet.packet_path }}</textarea>
+  <textarea id="cpa_summary_copy" class="gainz-copy-source" readonly>{{ packet.cpa_summary }}</textarea>
+  <div id="packet_copy_status" class="gainz-inline-note" role="status" aria-live="polite" hidden></div>
+
+  <div class="gainz-sticky-actions">
+    <a class="btn btn-link" href="{{ url_for('results_blueprint.index', guided=1, question='review') }}">Back to Results</a>
+    <div class="gainz-packet-secondary-actions">
+      <button type="button" class="btn btn-link js-copy-text" data-copy-target="packet_path_copy">Copy path</button>
+      <button type="button" class="btn btn-link js-copy-text" data-copy-target="cpa_summary_copy">Copy CPA summary</button>
+      <form method="POST" action="{{ url_for('export_blueprint.open_path', guided=1) }}"><button type="submit" class="btn btn-link">Open README_FIRST</button></form>
+    </div>
+    <form method="POST" action="{{ url_for('export_blueprint.open_folder', guided=1) }}"><button type="submit" class="btn btn-primary">Open packet folder</button></form>
+  </div>
+</section>
+{% else %}
 <div class="row">
   <div class="col-md-12">
     <div class="card">
@@ -145,6 +218,8 @@
   </div>
 </div>
 
+{% endif %}
+
 {% endblock content %}
 
 {% block javascripts %}
@@ -162,6 +237,7 @@
         function markCopied() {
           if (status) {
             status.textContent = 'Copied.';
+            status.hidden = false;
           }
         }
         function fallbackCopy() {

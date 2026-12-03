@@ -1,0 +1,7 @@
+{% if imported_document and imported_document.evidence_path %}
+<div class="gainz-inline-success" role="status">
+  <strong>Document saved locally.</strong>
+  <span>{{ imported_document.evidence_label }} &middot; {{ imported_document.year or 'Year unassigned' }} &middot; {{ dict(evidence_type_choices).get(imported_document.evidence_type, 'Other tax evidence') }} &middot; {{ 'Selected for packet copy' if imported_document.copy_to_packet else 'Reference only' }}.</span>
+  <a href="{{ url_for('tax_filing_review_blueprint.evidence_facts', evidence_id=imported_document.evidence_id, guided=1 if guided_mode else 0, review_detection=1, return_to=request.full_path) }}">Review detected details</a>
+</div>
+{% endif %}

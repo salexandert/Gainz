@@ -9,11 +9,33 @@
 {% block content %}
 
 {% set is_declare_mode = holdings_mode == 'declare' %}
+{% set balance_context = balance_context|default({}) %}
+{% if guided_mode and is_declare_mode and (not review_scope or balance_context.balance_unverified) %}
+<section class="card"><div class="card-body">
+  <p class="gainz-stage-kicker">Question 1 of 2</p>
+  <h1 class="gainz-page-title">Which year and balance date are you reconciling?</h1>
+  <p>Use the date on your wallet or exchange statement. If you do not have one, leave the balance unknown and continue with other evidence.</p>
+  {% if balance_context.balance_unverified %}<p role="status">Your balance is recorded as unknown. No zero balance has been assumed.</p>{% endif %}
+  {% if request.args.get('scope_error') %}<p class="alert alert-danger" role="alert">Enter a tax year and dated balance, or choose that the balance cannot be verified yet.</p>{% endif %}
+  <form method="post" action="{{ url_for('holdings_accounting_blueprint.review_scope') }}">
+    {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+    <div class="form-group"><label for="review-target-year">Target tax year</label><input class="form-control" id="review-target-year" type="number" min="2009" max="2100" name="target_year" value="{{ review_scope.year if review_scope else '' }}" required></div>
+    <div class="form-group"><label for="review-cutoff">Balance evidence date</label><input class="form-control" id="review-cutoff" type="date" name="balance_cutoff"></div>
+    <label><input class="gainz-native-checkbox" type="checkbox" name="unknown_balance" value="1"> I cannot verify this balance or date yet</label>
+    <p>Unknown balances stay blank. Gainz will keep a task to retrieve dated wallet or exchange balance evidence.</p>
+    <button class="btn btn-primary" type="submit">Save review scope and continue</button>
+  </form>
+  {% if not review_scope and holdings_summary.assets_needing_holdings == 0 and guided_interview and guided_interview.active_stage.number > 2 %}
+    <a class="btn btn-link" href="{{ guided_interview.active_stage.url }}">Resume {{ guided_interview.active_stage.title }}</a>
+  {% endif %}
+</div></section>
+{% else %}
 {% set is_reconcile_mode = holdings_mode == 'reconcile' %}
 {% set reconciliation_complete = is_reconcile_mode and holdings_summary.assets_needing_holdings == 0 and holdings_summary.assets_with_mismatch == 0 %}
 <div id="holdings_page_context"
      data-guided-mode="{% if guided_mode %}1{% else %}0{% endif %}"
-     data-holdings-mode="{{ holdings_mode }}"></div>
+     data-holdings-mode="{{ holdings_mode }}"
+     data-existing-holdings='{{ (existing_holdings|default([]))|tojson }}'></div>
 
 <div class="row">
   <div class="col-md-12">
@@ -22,27 +44,27 @@
         <div class="gainz-page-hero">
           <div>
             <p class="gainz-stage-kicker">
-              {% if guided_mode and is_declare_mode %}Step 2 of 4{% elif guided_mode and is_reconcile_mode %}Step 3 of 4{% else %}Reconcile{% endif %}
+              {% if guided_mode and is_declare_mode %}Question {% if not review_scope %}1{% else %}2{% endif %} of 2{% elif guided_mode and is_reconcile_mode %}Resolve one gap at a time{% else %}Reconcile{% endif %}
             </p>
             <h1 class="gainz-page-title">
-              {% if is_declare_mode %}Declare Holdings{% elif is_reconcile_mode %}Reconcile Gaps{% else %}Reconcile Holdings{% endif %}
+              {% if guided_mode and is_declare_mode %}{% if not review_scope %}Which year and balance date are you reconciling?{% elif balance_context.balance_cutoff %}What were your holdings on {{ balance_context.balance_cutoff }}?{% else %}What balance can you support?{% endif %}{% elif guided_mode and is_reconcile_mode %}What explains the next reconciliation gap?{% elif is_declare_mode %}Declare Holdings{% elif is_reconcile_mode %}Reconcile Gaps{% else %}Reconcile Holdings{% endif %}
             </h1>
             {% if is_declare_mode or not is_reconcile_mode %}
             <p class="card-category">
               {% if is_declare_mode %}
-              Enter what you currently hold for each imported asset. This gives Gainz a real-world target before it asks you to explain gaps.
+              {% if guided_mode and not review_scope %}Choose the review year and the date shown by your balance evidence before entering quantities. Unknown balances can remain unanswered for research.{% else %}List the assets and quantities supported by your balance records{% if balance_context.balance_cutoff %} on {{ balance_context.balance_cutoff }}{% endif %}. Every other tracked asset is set to zero only after you confirm.{% endif %}
               {% else %}
               Use this page to record what you currently hold, compare that against imported activity, and identify records that may need review.
               {% endif %}
             </p>
             {% endif %}
           </div>
-          {% if guided_mode %}
+          {% if guided_mode and false %}
           <div>
             <a class="btn btn-outline-primary btn-round" href="{{ url_for('home_blueprint.index', stage=2 if is_declare_mode else 3) }}">Back to Guided Reconciliation</a>
             {% if is_declare_mode %}
             {% if holdings_summary.assets_needing_holdings == 0 %}
-            <a class="btn btn-primary btn-round" href="{{ url_for('holdings_accounting_blueprint.holdings_accounting', guided=1, mode='reconcile') }}">Continue to Reconcile Gaps</a>
+            <a class="btn btn-primary btn-round" href="{{ url_for('export_blueprint.review_queue', guided=1) }}">Continue to Resolve Gaps</a>
             {% endif %}
             {% else %}
             {% if reconciliation_complete %}
@@ -55,7 +77,7 @@
           {% endif %}
         </div>
 
-        {% if guided_mode %}
+        {% if guided_mode and false %}
         <div class="gainz-current-decision" role="region" aria-label="Current decision">
           <div>
             <span>Current task</span>
@@ -130,11 +152,12 @@
         </div>
 
         {% if guided_mode %}
+        {% if not is_declare_mode or review_scope %}
         <div id="holdings_stage_callout" class="gainz-stage-callout" {% if is_declare_mode and holdings_summary.assets_needing_holdings == 0 %}style="display: none;"{% endif %}>
           <strong>Do this now.</strong>
           <p class="mb-0">
             {% if is_declare_mode %}
-            Select an asset, enter the amount you actually hold today, and save it. Use the bulk tool if one asset is your only current holding.
+            List each asset held{% if balance_context.balance_cutoff %} on {{ balance_context.balance_cutoff }}{% else %} at the supported balance date{% endif %}, add another row if needed, then review and save the declaration. Do not enter zero for an unknown balance.
             {% if holdings_summary.assets_needing_holdings == 0 %}
             This step is complete; continue to Reconcile Gaps when you are ready.
             {% endif %}
@@ -147,12 +170,14 @@
             {% endif %}
           </p>
         </div>
+        {% endif %}
         <div id="holdings_completion_panel" class="alert alert-success holdings-completion-panel" role="status" {% if holdings_summary.assets_needing_holdings != 0 or not is_declare_mode %}style="display: none;"{% endif %}>
           <strong>Holdings declared</strong>
-          <p id="holdings_completion_summary" class="mb-2">{% if holdings_summary.assets_needing_holdings == 0 and is_declare_mode %}All tracked assets have declared current holdings for this review pass.{% endif %}</p>
+          <p id="holdings_completion_summary" class="mb-2">{% if holdings_summary.assets_needing_holdings == 0 and is_declare_mode %}{% if saved_declared_holdings %}Saved current holdings: {% for holding in saved_declared_holdings %}{{ holding.asset }} {{ holding.quantity }}{% if not loop.last %}, {% endif %}{% endfor %}; every other tracked asset is recorded as 0.{% else %}Every tracked asset is recorded as 0.{% endif %}{% endif %}</p>
           <div id="holdings_completion_actions">
             {% if holdings_summary.assets_needing_holdings == 0 and is_declare_mode %}
-            <a class="btn btn-sm btn-primary" href="{{ url_for('holdings_accounting_blueprint.holdings_accounting', guided=1, mode='reconcile') }}">Continue to Reconcile Gaps</a>
+            {% set resume_stage = guided_interview.active_stage if guided_interview else none %}
+            <a class="btn btn-sm btn-primary" href="{{ resume_stage.url if resume_stage else url_for('export_blueprint.review_queue', guided=1) }}">{% if resume_stage and resume_stage.number > 3 %}Resume {{ resume_stage.title }}{% else %}Continue to Resolve Gaps{% endif %}</a>
             <button type="button" id="holdings_edit_after_completion" class="btn btn-sm btn-outline-secondary">Edit declared holdings</button>
             {% endif %}
           </div>
@@ -204,13 +229,14 @@
   </div>
 </div>
 
-{% if not guided_mode or is_declare_mode %}
+{% if (not guided_mode or is_declare_mode) and (not guided_mode or review_scope) %}
 <div id="bulk_holdings_section" class="row" {% if guided_mode and is_declare_mode and holdings_summary.assets_needing_holdings == 0 %}style="display: none;"{% endif %}>
   <div class="col-md-12">
     <div class="card">
       <div class="card-body">
-        <h4 class="card-title">{% if guided_mode and is_declare_mode %}Step 2.1: Bulk Current Holdings{% else %}Bulk Current Holdings{% endif %}</h4>
-        <p class="card-category">Enter the assets you currently hold. Gainz will set every other tracked asset to zero in one revision.</p>
+        <h2 class="gainz-section-title">{% if guided_mode and is_declare_mode %}List holdings{% if balance_context.balance_cutoff %} as of {{ balance_context.balance_cutoff }}{% endif %}{% else %}Bulk Current Holdings{% endif %}</h2>
+        <p class="card-category">Saved nonzero holdings are prefilled below. Add or remove rows, then review the change before Gainz saves a new revision.</p>
+        {% if balance_context.balance_cutoff %}<p>Balance cutoff: {{ balance_context.balance_cutoff }}. Holdings reconciliation compares imported activity through that date. Tax calculations keep their own tax-year scope.</p>{% endif %}
         <div id="bulk_holdings_message" class="alert alert-info" role="status" style="display: none;"></div>
         <div id="bulk_holdings_confirm_panel" class="holdings-inline-confirm alert alert-warning" role="dialog" aria-modal="false" style="display: none;">
           <strong>Confirm bulk holdings update</strong>
@@ -219,27 +245,33 @@
           <button type="button" id="bulk_holdings_confirm_no" class="btn btn-outline-secondary btn-sm">Cancel</button>
         </div>
         <div id="bulk_holdings_rows" class="bulk-holdings-rows">
+          {% for holding in declared_holdings|default([{'asset': default_holdings_asset, 'quantity': ''}]) %}
           <div class="bulk-holdings-row">
             <div>
-              <label for="bulk_holding_asset_1">Asset</label>
-              <input id="bulk_holding_asset_1" class="form-control text-uppercase bulk-holdings-asset" value="{{ default_holdings_asset }}" placeholder="BTC">
+              <label for="bulk_holding_asset_{{ loop.index }}">Asset</label>
+              <input id="bulk_holding_asset_{{ loop.index }}" class="form-control text-uppercase bulk-holdings-asset" value="{{ holding.asset }}" placeholder="BTC">
             </div>
             <div>
-              <label for="bulk_holding_quantity_1">Current holdings</label>
-              <input id="bulk_holding_quantity_1" type="number" step="any" min="0" class="form-control bulk-holdings-quantity" placeholder="0.00000000">
+              <label for="bulk_holding_quantity_{{ loop.index }}">Current holdings</label>
+              <input id="bulk_holding_quantity_{{ loop.index }}" type="number" step="any" min="0" class="form-control bulk-holdings-quantity" value="{{ holding.quantity }}" placeholder="0.00000000">
             </div>
             <div class="bulk-holdings-row-actions">
               <button type="button" class="btn btn-outline-secondary bulk-remove-holding-row">Remove</button>
             </div>
           </div>
+          {% endfor %}
         </div>
         <div class="bulk-holdings-actions">
           <button type="button" id="bulk_add_holding_row_button" class="btn btn-outline-primary">Add Another Holding</button>
           <button type="button" id="bulk_set_non_primary_zero_button" class="btn btn-primary">
-            Save These Holdings And Set The Rest To 0
+            Review holdings change
           </button>
         </div>
-        <p class="text-muted mb-0">Example: enter BTC and ETH if those are the only assets you still hold. Gainz saves those amounts and records zero holdings for every other imported asset.</p>
+        <div class="gainz-zero-holdings-confirmation">
+          <input id="bulk_holdings_zero_confirmation" class="gainz-native-checkbox" type="checkbox">
+          <label for="bulk_holdings_zero_confirmation">I confirm every tracked asset not listed above should be recorded as 0.</label>
+        </div>
+        <p class="text-muted mb-0">Example: if your balance records show only BTC and ETH, list both. Gainz keeps those quantities and records zero for the other imported assets only after your confirmation.</p>
       </div>
     </div>
   </div>
@@ -251,7 +283,7 @@
     <div class="card">
       <div class="card-body">
         <h4 class="card-title">
-          {% if is_declare_mode %}{% if guided_mode %}Step 2.2: {% endif %}Choose An Asset To Declare{% elif is_reconcile_mode %}{% if guided_mode %}Step 3.1: {% endif %}Choose One Gap To Review{% else %}Select an Asset{% endif %}
+          {% if is_declare_mode %}Choose An Asset To Declare{% elif is_reconcile_mode %}Choose the next gap to review{% else %}Select an Asset{% endif %}
         </h4>
         <p class="card-category">
           {% if is_declare_mode %}
@@ -336,7 +368,7 @@
       <div class="card-body">
         <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-start">
           <div>
-            <h4 id="holdings_workbench_title" class="card-title">{% if guided_mode %}{% if is_reconcile_mode %}Step 3.2: Understand This Gap{% else %}Step 2.3: Enter Current Holdings{% endif %}{% else %}Asset Workbench{% endif %}</h4>
+            <h4 id="holdings_workbench_title" class="card-title">{% if guided_mode %}{% if is_reconcile_mode %}Understand this gap{% else %}Enter current holdings{% endif %}{% else %}Asset Workbench{% endif %}</h4>
             <p id="holdings_selected_asset" class="card-category">Select an asset above to begin.</p>
           </div>
           <div id="holdings_status_badge" class="gainz-status-badge status-needs-declared-holdings">Needs asset</div>
@@ -576,25 +608,29 @@
 
         {% if not guided_mode or is_reconcile_mode %}
         <div class="holdings-resolution-panel">
-          <h5>{% if guided_mode and is_reconcile_mode %}Step 3.3: Record A Gap Decision{% else %}Documented Activity Classification{% endif %}</h5>
+          <h5>{% if guided_mode and is_reconcile_mode %}Record a gap decision{% else %}Documented Activity Classification{% endif %}</h5>
           <p id="convert_text">Use these only when supported by source records. If you know the missing transaction, adding the actual transaction is preferable to automatic classification. Owner transfers should not be recorded as disposals.</p>
           <div id="missing_basis_decision_panel" class="guided-review-panel" style="display: none;">
-            <h6 id="missing_basis_decision_title">Choose the conservative review path</h6>
+            <h6 id="missing_basis_decision_title">What do you know about the missing acquisition?</h6>
             <p id="missing_basis_decision_text" class="mb-3"></p>
             <div class="guided-review-actions" role="group" aria-label="Missing basis decisions">
               <button type="button" class="btn btn-outline-primary missing-basis-decision-button" data-decision="import_missing_records">Import missing acquisition records</button>
               <button type="button" class="btn btn-outline-primary missing-basis-decision-button" data-decision="fork_airdrop_basis">This asset came from a fork/airdrop</button>
               <button type="button" class="btn btn-outline-primary missing-basis-decision-button" data-decision="already_in_filed_totals">Already included in filed tax totals</button>
-              <button type="button" class="btn btn-primary missing-basis-decision-button" data-decision="conservative_max_gain">Review conservative full-proceeds gain using $0 basis</button>
+              <button type="button" class="btn btn-outline-secondary missing-basis-decision-button" data-decision="needs_research">I do not know yet</button>
               <button type="button" class="btn btn-outline-primary missing-basis-decision-button" data-decision="sent_to_cpa">Send this gap to CPA</button>
             </div>
-            <div class="alert alert-warning mt-3 mb-0" role="note">
-              <strong>What the conservative option does:</strong>
-              Gainz opens the exact unresolved sale for a before-and-after review. If a qualified professional directs
-              the treatment, Gainz can use supported net proceeds, $0 basis, and a short-term assumption for only the
-              unsupported quantity. This generally treats those proceeds as gain, but it does not prove the missing
-              history or guarantee the maximum possible tax liability.
-            </div>
+            <details class="gainz-interview-details mt-3">
+              <summary>No acquisition records can be found and a professional directed a conservative treatment</summary>
+              <div class="gainz-import-detail-body">
+                <p>
+                  This is not the default answer. Gainz opens the exact unresolved sale for a before-and-after review.
+                  A qualified professional must direct the proceeds method, $0 basis, and short-term assumption for only
+                  the unsupported quantity.
+                </p>
+                <button type="button" class="btn btn-outline-warning missing-basis-decision-button" data-decision="conservative_max_gain">Review professional $0-basis scenario</button>
+              </div>
+            </details>
           </div>
           <div id="activity_classification_tools">
             <div id="holdings_send_disposal_recommendation" class="alert alert-warning" role="status" style="display: none;">
@@ -635,13 +671,13 @@
 </div>
 
 {% if not guided_mode or is_reconcile_mode %}
-<div class="row">
+<div class="row {% if guided_mode %}gainz-guided-expert-only{% endif %}">
   <div class="col-md-12">
     <div class="card">
       <div class="card-body">
         <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-start">
           <div>
-            <h4 class="card-title">{% if guided_mode %}Step 3.4: Confirm The Next Action{% else %}Review Readiness{% endif %}</h4>
+            <h4 class="card-title">{% if guided_mode %}Confirm the next action{% else %}Review Readiness{% endif %}</h4>
             <p class="card-category">{% if guided_mode %}Use this as the final check for the selected gap. If you do not know what happened yet, leave it as needs research or send it to CPA review.{% else %}Use the selected asset status to decide whether to add holdings, create basis links, review source records, or move to Reports & Export.{% endif %}</p>
           </div>
           <span id="holdings_readiness_badge" class="gainz-status-badge status-needs-declared-holdings">Select asset</span>
@@ -678,7 +714,7 @@
           <button type="button" id="holdings_leave_basis_unresolved_button" class="btn btn-outline-warning" disabled>Leave Missing Basis For CPA Review</button>
           <a class="btn btn-outline-primary" href="{{ url_for('export_blueprint.index', guided=1) if guided_mode else '/export' }}">Open Reports & Export</a>
           {% if not guided_mode %}
-          <a class="btn btn-outline-secondary" href="/stats">Open Stats & Charts</a>
+          <a class="btn btn-outline-secondary" href="/stats">Open Portfolio Review</a>
           {% endif %}
         </div>
 
@@ -705,6 +741,7 @@
 </div>
 {% endif %}
 
+{% endif %}
 {% endblock content %}
 
 {% block javascripts %}

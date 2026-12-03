@@ -126,6 +126,7 @@ def auto_link_all_fifo():
         algo='fifo',
         year=selected_year,
         save_description="Added FIFO basis links from Auto Link guided action",
+        rebuild=True,
     )
 
     result['failures'] = [

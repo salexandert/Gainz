@@ -2,6 +2,33 @@
 
 Gainz is a private offline crypto reconciliation tool. Please keep that privacy model when asking for help.
 
+## Inspect A Packet Without Sharing It
+
+From a source checkout with Python 3, run `python tools/packet_inventory.py "path/to/packet"`.
+Use an exported packet folder or the ZIP from the [synthetic sample page](https://cryptogainz.store/sample-packet/).
+For Python integrations, call `from tools.packet_inventory import packet_inventory`, then
+`packet_inventory(path)`. This offline preview interface needs no app login or third-party packages.
+
+The JSON counts generated, copied, reference-only, and missing **manifest rows**. It does not
+open the underlying evidence, check whether files still exist, verify hashes, or determine filing readiness.
+For an inventory support question, share the counts instead of the packet. Omit private paths from errors.
+
+To try it without client data, run this from the repository root:
+
+```text
+python tools/packet_inventory.py docs/assets/downloads/gainz-synthetic-audit-packet-sample.zip
+```
+
+An example response is:
+
+```json
+{"schema_version":1,"manifest_counts":{"generated":1,"copied":1,"reference_only":0,"missing":0}}
+```
+
+Check `schema_version` before consuming the counts in an integration. The command writes JSON
+to standard output on success; on failure it returns a nonzero exit code and writes a diagnostic
+to standard error.
+
 ## Before Posting
 
 Do not post:

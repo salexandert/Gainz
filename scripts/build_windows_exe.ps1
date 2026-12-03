@@ -1,3 +1,4 @@
+param([string]$OutputSubdirectory = '', [switch]$Incremental)
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -14,7 +15,15 @@ else {
     "python"
 }
 $version = (Get-Content -LiteralPath (Join-Path $repoRoot "VERSION") -Raw).Trim()
+& $python -c "import sys, urllib3, certifi; assert sys.version_info >= (3, 10), 'Use Python 3.10+ and install requirements.txt'; assert tuple(map(int, urllib3.__version__.split('.'))) >= (2, 8, 0), 'Install requirements.txt: urllib3 2.8.0+ is required for security fixes'; assert tuple(map(int, certifi.__version__.split('.'))) >= (2026, 10, 19), 'Install requirements.txt: certifi 2026.10.19+ is required for GHSA-6q48-6c7w-9gw2'"
+if ($LASTEXITCODE -ne 0) { throw "Packaging dependency preflight failed. No release was built." }
+& $python -c "import pypdf; assert tuple(map(int, pypdf.__version__.split('.'))) >= (7, 1, 1), 'Install requirements.txt: pypdf 7.1.1+ is required for local PDF evidence extraction'"
+if ($LASTEXITCODE -ne 0) { throw "PDF dependency preflight failed. No release was built." }
 $distDir = Join-Path $repoRoot "dist"
+if ($OutputSubdirectory) {
+    if ($OutputSubdirectory -notmatch '^[a-zA-Z0-9_-]+$') { throw 'Use a simple output subdirectory name.' }
+    $distDir = Join-Path $distDir $OutputSubdirectory
+}
 $packageName = "Gainz-Windows-v$version"
 $packageDir = Join-Path $distDir $packageName
 $versionedZip = Join-Path $distDir "$packageName.zip"
@@ -24,13 +33,18 @@ $iconPath = Join-Path $repoRoot "gainz_logo.ico"
 if (-not (Test-Path -LiteralPath $iconPath)) {
     throw "Missing Gainz icon asset: $iconPath"
 }
+$cleanArgs = @()
+if (-not $Incremental) { $cleanArgs += '--clean' }
 
 & $python -m PyInstaller `
     --noconfirm `
-    --clean `
+    @cleanArgs `
     --onefile `
     --windowed `
+    --exclude-module pytest `
+    --exclude-module pip_audit `
     --name Gainz `
+    --distpath $distDir `
     --icon $iconPath `
     --add-data "VERSION;." `
     --add-data "app_version.py;." `
@@ -40,7 +54,7 @@ if (-not (Test-Path -LiteralPath $iconPath)) {
     --add-data "demo_data;demo_data" `
     --add-data "Templates;Templates" `
     --add-data "Tax Forms;Tax Forms" `
-    --add-data "certifi;certifi" `
+    --collect-data certifi `
     --add-data "Gainz_Export_Template-DO_NOT_MODIFY.xlsx;." `
     --add-data "Import_Transactions_Template.xlsx;." `
     --hidden-import app.add_links.routes `
@@ -53,8 +67,12 @@ if (-not (Test-Path -LiteralPath $iconPath)) {
     --hidden-import app.home.routes `
     --hidden-import app.import_transactions.routes `
     --hidden-import app.model.routes `
+    --hidden-import app.results.routes `
+    --hidden-import app.privacy.routes `
+    --hidden-import app.tax_filing_review.routes `
     --hidden-import app.setting.routes `
     --hidden-import app.stats.routes `
+    --hidden-import pypdf `
     launcher.py
 
 if ($LASTEXITCODE -ne 0) {

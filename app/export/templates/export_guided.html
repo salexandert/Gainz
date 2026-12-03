@@ -1,0 +1,94 @@
+{% extends "base_site.html" %}
+
+{% block title %}Export{% endblock %}
+
+{% block content %}
+<section class="gainz-interview" aria-labelledby="export-question">
+  {% if guided_question == 'readiness' %}
+  <header class="gainz-interview-heading">
+    <p class="gainz-question-count">Stage 6: Export &middot; Question 1 of 5</p>
+    <h1 id="export-question">Is this review ready for final or draft output?</h1>
+    <p>Gainz will preserve unresolved blockers and assumptions in draft output instead of presenting them as filing-ready.</p>
+    {% if audit_readiness.calculation_scope %}<p>{{ audit_readiness.calculation_scope.status }}. {{ audit_readiness.calculation_scope.sales_missing_basis_count }} sale transaction{% if audit_readiness.calculation_scope.sales_missing_basis_count != 1 %}s{% endif %} lack complete acquisition support. Source defects: {{ audit_readiness.calculation_scope.source_issue_count }}.</p>{% endif %}
+  </header>
+  <div class="gainz-results-cards gainz-export-readiness-cards">
+    <article><span>Status</span><strong>{{ audit_readiness.status }}</strong><small>{{ audit_readiness.summary }}</small></article>
+    <article><span>Unresolved groups</span><strong>{{ audit_readiness.blocker_groups|length }}</strong><small>Carried into packet status and the work order.</small></article>
+    <article><span>Reference-only evidence</span><strong>{{ packet_preview.reference_only_files_count }}</strong><small>Listed by path or label; files are not copied.</small></article>
+    <article><span>Copied files</span><strong>{{ packet_preview.copied_files_count }}</strong><small>Included inside the packet and listed with hashes.</small></article>
+  </div>
+  {% if audit_readiness.is_ready %}
+  <div class="gainz-inline-success"><strong>Ready for review output.</strong> Generate files, then compare them with source records before filing.</div>
+  {% else %}
+  <div class="gainz-conservative-scenario"><h2>Draft output required</h2><p>{{ audit_readiness.next_action }} You may continue for research or professional handoff, but the generated files will remain visibly marked DRAFT.</p></div>
+  {% endif %}
+  {% include 'cpa_review_summary.html' %}
+  <div class="gainz-sticky-actions">
+    <a class="btn btn-link" href="{{ url_for('results_blueprint.index', guided=1, question='review') }}">Back</a>
+    {% if audit_readiness.is_ready %}
+    <a class="btn btn-primary" href="{{ url_for('export_blueprint.index', guided=1, question='location') }}">Choose output folder</a>
+    {% else %}
+    <a class="btn btn-primary" href="{{ url_for('export_blueprint.review_queue', guided=1, revisit=1) }}">Continue reviewing</a>
+    <a class="btn btn-secondary" href="{{ url_for('export_blueprint.index', guided=1, question='draft') }}">Create a draft for professional review</a>
+    {% endif %}
+  </div>
+
+  {% elif guided_question == 'draft' %}
+  <header class="gainz-interview-heading"><p class="gainz-question-count">Stage 6: Export &middot; Draft decision</p><h1 id="export-question">Create a draft with unresolved items?</h1><p>A draft preserves blockers, evidence gaps, and material assumptions for research or professional handoff. It is not filing-ready.</p></header>
+  <div class="gainz-question-panel">
+    <ul class="gainz-draft-consequences"><li>Every generated filename and status document remains marked DRAFT.</li><li>Unresolved work-order items remain open.</li><li>Reference-only evidence is listed but not copied.</li><li>Generation still requires an explicit draft acknowledgement.</li></ul>
+    <div class="gainz-sticky-actions"><a class="btn btn-link" href="{{ url_for('export_blueprint.index', guided=1, question='readiness') }}">Back</a><a class="btn btn-primary" href="{{ url_for('export_blueprint.index', guided=1, question='location', draft=1) }}">Continue with draft</a></div>
+  </div>
+
+  {% elif guided_question == 'location' %}
+  <header class="gainz-interview-heading"><p class="gainz-question-count">Stage 6: Export &middot; Question 2 of 5</p><h1 id="export-question">Where should Gainz save the output?</h1><p>Choose one local folder. Gainz does not upload the generated files.</p></header>
+  <form class="gainz-question-panel" method="GET" action="{{ url_for('export_blueprint.index') }}">
+    <input type="hidden" name="guided" value="1"><input type="hidden" name="question" value="type">{% if guided_draft_selected %}<input type="hidden" name="draft" value="1">{% endif %}
+    <fieldset class="gainz-choice-list"><legend class="sr-only">Choose output folder</legend>{% for location in output_location_choices %}<label class="gainz-choice-option"><input type="radio" name="output_location" value="{{ location.value }}" {% if location.selected %}checked{% endif %}><span><strong>{{ location.label }}</strong><small>{{ location.path }}</small></span></label>{% endfor %}</fieldset>
+    <div class="gainz-sticky-actions"><a class="btn btn-link" href="{{ url_for('export_blueprint.index', guided=1, question=('draft' if guided_draft_selected else 'readiness')) }}">Back</a><button class="btn btn-primary" type="submit">Save folder choice and continue</button></div>
+  </form>
+
+  {% elif guided_question == 'type' %}
+  <header class="gainz-interview-heading"><p class="gainz-question-count">Stage 6: Export &middot; Question 3 of 5</p><h1 id="export-question">What should Gainz generate?</h1><p>An audit packet is recommended for a complete handoff. A workbook is useful for spreadsheet review.</p></header>
+  <form class="gainz-question-panel" method="GET" action="{{ url_for('export_blueprint.index') }}">
+    <input type="hidden" name="guided" value="1"><input type="hidden" name="question" value="contents"><input type="hidden" name="output_location" value="{{ selected_output_location }}">{% if guided_draft_selected %}<input type="hidden" name="draft" value="1">{% endif %}
+    <fieldset class="gainz-choice-list"><legend class="sr-only">Choose output type</legend><label class="gainz-choice-option"><input type="radio" name="output_type" value="packet" checked><span><strong>CPA audit packet</strong><small>Workbook, status documents, work order, evidence manifest, source receipts, and CPA handoff notes.</small></span></label><label class="gainz-choice-option"><input type="radio" name="output_type" value="workbook"><span><strong>Excel workbook only</strong><small>Transactions, links, reports, evidence inventory, and packet-status sheet.</small></span></label><label class="gainz-choice-option"><input type="radio" name="output_type" value="both"><span><strong>Audit packet and separate workbook</strong><small>Create the complete packet plus a separate workbook in the selected folder.</small></span></label></fieldset>
+    <div class="gainz-sticky-actions"><a class="btn btn-link" href="{{ url_for('export_blueprint.index', guided=1, question='location', draft=(1 if guided_draft_selected else none)) }}">Back</a><button class="btn btn-primary" type="submit">Review contents</button></div>
+  </form>
+
+  {% elif guided_question == 'contents' %}
+  <header class="gainz-interview-heading"><p class="gainz-question-count">Stage 6: Export &middot; Question 4 of 5</p><h1 id="export-question">Review what will be included</h1><p>Check the output folder, privacy handling, unresolved groups, and material assumptions before generating files.</p></header>
+  <div class="gainz-question-panel">
+    <dl class="gainz-export-preview-list">
+      <div><dt>Output</dt><dd>{% if selected_export_type == 'workbook' %}Excel workbook{% elif selected_export_type == 'both' %}CPA audit packet and separate workbook{% else %}CPA audit packet{% endif %}</dd></div>
+      <div><dt>Folder</dt><dd>{{ packet_preview.output_folder }}</dd></div>
+      <div><dt>Packet name</dt><dd>{{ packet_preview.packet_name }}</dd></div>
+      <div><dt>Copied files</dt><dd>{{ packet_preview.copied_files_count }}</dd></div>
+      <div><dt>Reference-only evidence</dt><dd>{{ packet_preview.reference_only_files_count }}</dd></div>
+      <div><dt>Missing evidence paths</dt><dd>{{ packet_preview.missing_tax_evidence_count }}</dd></div>
+      <div><dt>Missing original transaction files</dt><dd>{{ packet_preview.missing_transaction_source_count }}</dd></div>
+      <div><dt>Unresolved groups</dt><dd>{{ packet_preview.unresolved_blocker_group_count }}</dd></div>
+    </dl>
+    <p class="gainz-distinction-note"><strong>Reference only:</strong> the path or label is listed and the file is not copied. Your CPA may not be able to open a local path on their computer; arrange a separate secure handoff. <strong>Copied:</strong> the selected file is included and hashed in the manifest.</p>
+    {% if packet_preview.material_assumptions %}<details class="gainz-interview-details"><summary>Review {{ packet_preview.material_assumptions|length }} material assumption{% if packet_preview.material_assumptions|length != 1 %}s{% endif %}</summary><div class="gainz-details-body gainz-assumption-list">{% for assumption in packet_preview.material_assumptions %}<article><span>{{ assumption.category }} &middot; {{ assumption.status }}</span><strong>{{ assumption.title }}</strong><p>{{ assumption.detail }}</p></article>{% endfor %}</div></details>{% endif %}
+  </div>
+  <div class="gainz-sticky-actions"><a class="btn btn-link" href="{{ url_for('export_blueprint.index', guided=1, question='type', output_location=selected_output_location, draft=(1 if guided_draft_selected else none)) }}">Back</a><a class="btn btn-primary" href="{{ url_for('export_blueprint.index', guided=1, question='generate', output_location=selected_output_location, output_type=selected_export_type, draft=(1 if guided_draft_selected else none)) }}">Continue to acknowledgment</a></div>
+
+  {% else %}
+  <header class="gainz-interview-heading"><p class="gainz-question-count">Stage 6: Export &middot; Final question</p><h1 id="export-question">Generate the {% if selected_export_type == 'workbook' %}workbook{% elif selected_export_type == 'both' %}audit packet and workbook{% else %}audit packet{% endif %}?</h1><p>Gainz will save this output locally and preserve the readiness status shown below.</p></header>
+  <div class="gainz-question-panel">
+    <label for="export_output_location" class="sr-only">Output folder</label><select id="export_output_location" class="form-control gainz-hidden-control" aria-hidden="true" tabindex="-1">{% for location in output_location_choices %}<option value="{{ location.value }}" data-folder="{{ location.path }}" {% if location.value == selected_output_location %}selected{% endif %}>{{ location.label }}</option>{% endfor %}</select>
+    {% if not audit_readiness.is_ready %}
+    <div id="draft_export_ack_panel" class="gainz-draft-acknowledgment" data-ready="0"><input id="draft_export_ack" class="gainz-native-checkbox" type="checkbox"><label for="draft_export_ack"><strong>I understand this output is a draft.</strong><span>Unresolved review items and assumptions remain included. This output is not filing-ready.</span></label><p id="draft_export_ack_message" class="text-danger" role="alert" style="display: none;">Confirm the draft limitation before generating files.</p></div>
+    {% else %}<div id="draft_export_ack_panel" data-ready="1" hidden></div>{% endif %}
+    <p id="export_button_text" class="gainz-export-status" role="status"></p>
+    <div class="gainz-sticky-actions">
+      <a class="btn btn-link" href="{{ url_for('export_blueprint.index', guided=1, question='contents', output_location=selected_output_location, output_type=selected_export_type, draft=(1 if guided_draft_selected else none)) }}">Back</a>
+      {% if selected_export_type == 'workbook' %}<button type="button" id="export_button" class="btn btn-primary">Generate {% if audit_readiness.is_ready %}workbook{% else %}draft workbook{% endif %}</button>{% elif selected_export_type == 'both' %}<button type="button" id="both_output_button" class="btn btn-primary">Generate {% if audit_readiness.is_ready %}packet and workbook{% else %}draft packet and workbook{% endif %}</button>{% else %}<button type="button" id="audit_packet_button" class="btn btn-primary">Generate {% if audit_readiness.is_ready %}audit packet{% else %}draft audit packet{% endif %}</button>{% endif %}
+    </div>
+  </div>
+  {% endif %}
+
+  <p class="gainz-expert-link"><a href="{{ url_for('export_blueprint.index', expert=1) }}">Open Expert Reports &amp; Export tools</a></p>
+</section>
+{% endblock %}

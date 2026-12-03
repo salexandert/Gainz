@@ -1,4 +1,5 @@
 import csv
+import math
 import os
 import re
 from pathlib import Path
@@ -12,11 +13,25 @@ from utils import currency, parse_float_value
 
 
 MAX_TEXT_ROWS = 250
+MAX_PDF_PAGES = 20
+MAX_PDF_BYTES = 32 * 1024 * 1024
 MAX_WORKBOOK_ROWS = 250
 MAX_WORKBOOK_SHEETS = 8
 
 MONEY_RE = re.compile(r"\(?-?\$?\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?\)?")
 YEAR_RE = re.compile(r"(?:19|20)\d{2}")
+PDF_YEAR_RE = re.compile(r"(?:tax|filing|reporting) year\s*:?\s*(20\d{2})", re.IGNORECASE)
+PDF_TOTAL_FIELDS = {
+    'total proceeds': 'reported_proceeds', 'reported proceeds': 'reported_proceeds',
+    'total cost basis': 'reported_cost_basis', 'reported cost basis': 'reported_cost_basis',
+    'total gain/loss': 'reported_gain_loss', 'reported gain/loss': 'reported_gain_loss',
+    'total gain or loss': 'reported_gain_loss', 'net gain/loss': 'reported_gain_loss',
+}
+PDF_TOTAL_RE = re.compile(
+    r"(" + "|".join(map(re.escape, PDF_TOTAL_FIELDS)) + r")\s*:\s*"
+    r"(\(?-?\$?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?\)?)",
+    re.IGNORECASE,
+)
 
 FIELD_KEYWORDS = {
     "reported_proceeds": (
@@ -186,10 +201,12 @@ def _finalize_candidate_notes(candidate):
 
 def _allowed_fields_for_candidate(candidate):
     evidence_type = str(candidate.get("evidence_type") or "other")
-    if evidence_type in {"payment_receipt", "account_transcript"}:
+    if evidence_type == "payment_receipt":
         return {"tax_paid"}
+    if evidence_type == 'account_transcript':
+        return set()
     if evidence_type in REVIEWABLE_TOTAL_TYPES:
-        return {"reported_proceeds", "reported_cost_basis", "reported_gain_loss", "tax_paid"}
+        return {"reported_proceeds", "reported_cost_basis", "reported_gain_loss"}
     return set()
 
 
@@ -269,7 +286,7 @@ def _read_xlsx_rows(path):
     return rows
 
 
-def _read_pdf_lines(path):
+def _read_pdf_pages(path):
     reader_class = None
     try:
         from pypdf import PdfReader  # type: ignore
@@ -283,16 +300,108 @@ def _read_pdf_lines(path):
         except Exception:
             return [], "PDF text extraction is not available in this environment."
 
-    lines = []
+    pages = []
+    blank_pages = False
+    remaining_lines = MAX_TEXT_ROWS
     try:
-        reader = reader_class(path)
-        for page in list(reader.pages)[:20]:
-            text = page.extract_text() or ""
-            lines.extend(text.splitlines())
+        with Path(path).open('rb') as stream:
+            if os.fstat(stream.fileno()).st_size > MAX_PDF_BYTES:
+                return [], 'The PDF is too large for local text extraction. Review it manually.'
+            reader = reader_class(stream)
+            page_count = len(reader.pages)
+            truncated = page_count > MAX_PDF_PAGES
+            for index in range(min(page_count, MAX_PDF_PAGES)):
+                text = reader.pages[index].extract_text() or ""
+                lines = [line.strip() for line in text.splitlines() if line.strip()]
+                blank_pages |= not lines
+                truncated |= len(lines) > remaining_lines
+                pages.append(lines[:remaining_lines])
+                remaining_lines -= len(pages[-1])
+                if truncated and not remaining_lines:
+                    break
     except Exception:
         return [], "Could not read PDF text; review this evidence manually."
 
-    return [[line] for line in lines[:MAX_TEXT_ROWS]], ""
+    if truncated:
+        return pages, "The PDF exceeds the local scan limit (20 pages or 250 text lines). Review the full document manually."
+    if not any(pages):
+        return [], "No searchable text was found in this PDF. It may be scanned or image-only; review the evidence manually."
+    if blank_pages:
+        return pages, "Some pages have no searchable text. Review the full document manually."
+    return pages, ""
+
+
+def _read_pdf_lines(path):
+    pages, note = _read_pdf_pages(path)
+    return [[line] for lines in pages for line in lines], note
+
+
+def get_pdf_totals_review(record):
+    """Return read-only PDF findings; only manually reviewed facts can be recorded."""
+    path = Path(record.get('evidence_path') or '')
+    if path.suffix.lower() != '.pdf':
+        return None
+    review = {'candidate': None, 'note': ''}
+
+    def withhold(note):
+        return {**review, 'note': note}
+
+    if not path.is_file():
+        return withhold('The source PDF is unavailable. Restore the original before recording document facts.')
+    pages, note = _read_pdf_pages(path)
+    if note:
+        return withhold(note)
+    if record.get('evidence_type') not in REVIEWABLE_TOTAL_TYPES:
+        return withhold('This document type has no automatic PDF totals. Review the original to record specific facts.')
+    year = str(record.get('year') or '')
+    if not year:
+        return withhold('The tax year is not assigned. Check the original before recording a fact and its year.')
+
+    blocks = []
+    for page, lines in enumerate(pages, start=1):
+        headers = [(index, match[1]) for index, line in enumerate(lines)
+                   if (match := PDF_YEAR_RE.fullmatch(line))]
+        if year not in {value for _, value in headers}:
+            continue
+        if any(value != year for _, value in headers):
+            return withhold('A page lists multiple tax years. Review each amount in its original section.')
+        block = {}
+        for line in lines[headers[0][0] + 1:]:
+            match = PDF_TOTAL_RE.fullmatch(line)
+            if not match:
+                if block:
+                    blocks.append(block)
+                    block = {}
+                continue
+            field = PDF_TOTAL_FIELDS[match[1].lower()]
+            amount = match[2]
+            if amount.startswith('(') != amount.endswith(')') or amount.startswith('(-'):
+                continue
+            value = _parse_money(amount)
+            if value is None or not math.isfinite(value):
+                continue
+            if field in block and block[field][0] != value:
+                return withhold('Conflicting amounts appear for the same field. Check the original sections before recording totals.')
+            block[field] = (value, f'Page {page}: {line}')
+        if block:
+            blocks.append(block)
+
+    if not blocks:
+        return withhold('No clearly labeled amounts were found beneath an explicit tax year on the same page. Review the source manually.')
+    fields = {field: value for field, (value, _) in blocks[0].items()}
+    if any(fields != {field: value for field, (value, _) in block.items()} for block in blocks[1:]):
+        return withhold('The PDF contains separate or conflicting amounts. Gainz did not combine them into one set of totals.')
+
+    candidate = _empty_candidate(record)
+    candidate['review_only'] = True
+    for block in blocks:
+        for field, (value, source) in block.items():
+            _merge_candidate_value(candidate, field, value, source)
+    candidate['matched_fields'].sort()
+    candidate['notes'] = 'PDF suggestion only. Check page, tax year, filing status, and scope against the original.'
+    _apply_confidence(candidate)
+    candidate.update(confidence='Review required', confidence_class='status-needs-review')
+    return {'candidate': candidate, 'note': candidate['notes']}
 
 
 def _apply_confidence(candidate):
@@ -355,15 +464,13 @@ def _candidate_from_record(record):
         return None
 
     suffix = Path(path).suffix.lower()
+    if suffix == '.pdf':
+        return get_pdf_totals_review(record)['candidate']
     try:
         if suffix == ".csv":
             rows = _read_csv_rows(path)
         elif suffix == ".xlsx":
             rows = _read_xlsx_rows(path)
-        elif suffix == ".pdf":
-            rows, pdf_note = _read_pdf_lines(path)
-            if pdf_note:
-                candidate["notes"] = pdf_note
         else:
             candidate["notes"] = "This evidence type is listed but not parsed for totals yet."
             return None
@@ -389,6 +496,7 @@ def _candidate_dedupe_key(candidate):
         str(candidate.get("source_label") or "").strip().lower(),
         str(candidate.get("evidence_type") or "").strip().lower(),
         tuple(candidate.get("matched_fields") or []),
+        (candidate.get('evidence_id') or candidate.get('source_path')) if candidate.get('review_only') else None,
     )
 
 

@@ -1,0 +1,38 @@
+<nav class="gainz-guided-progress" aria-label="Guided reconciliation progress">
+  <ol>
+    {% for stage in guided_interview.stages %}
+    <li class="is-{{ stage.state }}{% if stage.selected %} is-selected{% endif %}">
+      {% if stage.accessible %}
+      <a href="{{ stage.url }}" {% if stage.selected %}aria-current="step"{% endif %}>
+      {% else %}
+      <button type="button" class="gainz-locked-stage" data-locked-stage data-message="Complete {{ guided_interview.active_stage.title }} before opening {{ stage.title }}." aria-describedby="gainz-stage-lock-message">
+      {% endif %}
+        <span class="gainz-guided-step-marker" aria-hidden="true">
+          {% if stage.complete %}<i class="fa fa-check"></i>{% else %}{{ stage.number }}{% endif %}
+        </span>
+        <span class="gainz-guided-step-copy">
+          <strong>{{ stage.title }}</strong>
+          <small>{{ stage.status }}</small>
+        </span>
+      {% if stage.accessible %}</a>{% else %}</button>{% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+  {% set locked_stage = guided_interview.stages | selectattr('state', 'equalto', 'locked') | first %}
+  {% if locked_stage %}
+  <p id="gainz-stage-lock-message" class="gainz-stage-lock-message" role="status" aria-live="polite">Future stages are locked. Complete {{ guided_interview.active_stage.title }} to continue.</p>
+  {% endif %}
+</nav>
+<details class="gainz-interview-details gainz-research-path">
+  <summary>I cannot answer this yet</summary>
+  <div class="gainz-details-body">
+    <p>Keep unanswered questions and source defects visible. You can gather evidence or create a draft research handoff without inventing a balance or tax treatment.</p>
+    <form method="post" action="{{ url_for('import_transactions_blueprint.continue_research') }}">
+      <input type="hidden" name="return_to" value="{{ request.full_path }}">
+      {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+      <button type="submit" class="btn btn-outline-primary" name="destination" value="evidence">Continue gathering evidence</button>
+      <button type="submit" class="btn btn-outline-secondary" name="destination" value="packet">Prepare a research packet</button>
+    </form>
+    {% if session.get('gainz_research_return') %}<a href="{{ session.get('gainz_research_return') }}">Return to the unanswered question</a>{% endif %}
+  </div>
+</details>

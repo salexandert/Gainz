@@ -144,7 +144,59 @@ def _current_model_lots(transactions, asset):
     ]
 
 
+def _model_asset_inventory_rows(transactions, stats_table_data):
+    rows = []
+
+    for stats_row in stats_table_data:
+        asset = stats_row["symbol"]
+        declared_holdings = transactions.get_holdings(asset)
+        supported_quantity = sum(
+            float(lot["estimated_held_quantity"])
+            for lot in _current_model_lots(transactions, asset)
+        )
+
+        if declared_holdings is None:
+            fully_supported_quantity = supported_quantity
+            status = "Needs declared holdings"
+            next_action = "Declare current holdings before relying on a sale estimate."
+        else:
+            declared_holdings = max(float(declared_holdings), 0.0)
+            fully_supported_quantity = min(declared_holdings, supported_quantity)
+            if declared_holdings <= 0.000000001:
+                status = "No holdings available"
+                next_action = "Declared holdings are 0, so there is no current quantity to model."
+            elif supported_quantity <= 0.000000001:
+                status = "Missing basis"
+                next_action = "Resolve acquisition basis before relying on a modeled gain or loss."
+            elif supported_quantity + 0.000000001 < declared_holdings:
+                status = "Partial basis support"
+                next_action = "Gainz can fully model only the quantity supported by current acquisition lots."
+            else:
+                status = "Ready to model"
+                next_action = "Select this asset and enter a possible sale amount."
+
+        rows.append({
+            "asset": asset,
+            "declared_holdings": (
+                _format_model_quantity(declared_holdings)
+                if declared_holdings is not None
+                else "N/A"
+            ),
+            "supported_quantity": _format_model_quantity(supported_quantity),
+            "fully_supported_quantity": _format_model_quantity(fully_supported_quantity),
+            "status": status,
+            "next_action": next_action,
+        })
+
+    return rows
+
+
 def _model_sale_payload(transactions, asset, sale_usd_spot, quantity=None, total_in_usd=None):
+    from app.services.input_integrity_service import input_integrity_issues
+    if input_integrity_issues(transactions, asset=asset):
+        raise ValueError('Correct source interpretation, completeness, or valuation issues before modeling gain/loss for this asset.')
+    if get_review_balance_context(transactions).get('balance_unverified'):
+        raise ValueError('The balance is marked unverified. Record dated balance evidence before modeling a sale.')
     sale_usd_spot = float(sale_usd_spot)
     if sale_usd_spot <= 0:
         raise ValueError("Enter a USD spot price greater than zero.")
@@ -170,11 +222,18 @@ def _model_sale_payload(transactions, asset, sale_usd_spot, quantity=None, total
         warnings.append(
             "No declared holdings are saved for this asset, so Gainz is modeling from all available buy/receive lots."
         )
+    else:
+        declared_holdings = max(float(declared_holdings), 0.0)
+        if quantity > declared_holdings + 0.000000001:
+            raise ValueError(
+                f"The modeled sale of {_format_model_quantity(quantity)} {asset} exceeds "
+                f"your declared holdings of {_format_model_quantity(declared_holdings)} {asset}."
+            )
 
     if available_quantity + 0.000000001 < quantity:
-        warnings.append(
-            f"Only {_format_model_quantity(available_quantity)} {asset} is available in current modeled lots, "
-            f"so this sale cannot be fully covered."
+        raise ValueError(
+            f"Gainz can fully model only {_format_model_quantity(available_quantity)} {asset} with "
+            "the current acquisition lots. Resolve missing basis or enter a smaller quantity."
         )
 
     long_lots = [
@@ -264,7 +323,12 @@ def _model_sale_payload(transactions, asset, sale_usd_spot, quantity=None, total
             if declared_holdings is not None
             else "N/A"
         ),
-        "available_quantity": _format_model_quantity(available_quantity),
+        "supported_quantity": _format_model_quantity(available_quantity),
+        "available_quantity": _format_model_quantity(
+            min(declared_holdings, available_quantity)
+            if declared_holdings is not None
+            else available_quantity
+        ),
         "warnings": warnings,
         "batch_options": batch_options,
         "batches_by_key": batches_by_key,
@@ -280,7 +344,12 @@ def index():
     transactions = current_app.config['transactions']
     stats_table_data = get_stats_table_data(transactions)
 
-    return render_template('model.html', stats_table_data=stats_table_data, date_range=date_range)
+    return render_template(
+        'model.html',
+        stats_table_data=stats_table_data,
+        model_asset_rows=_model_asset_inventory_rows(transactions, stats_table_data),
+        date_range=date_range,
+    )
 
 
 @blueprint.route('/selected_asset', methods=['POST'])
@@ -301,8 +370,11 @@ def selected_asset():
         )
     except (TypeError, ValueError) as error:
         current_app.logger.info("Invalid model sale request: %s", error)
+        message = str(error)
+        if not message or "could not convert" in message.lower():
+            message = "Check the selected asset, sale quantity, and USD price before modeling this sale."
         return jsonify({
-            "error": "Check the selected asset, sale quantity, and USD price before modeling this sale."
+            "error": message
         }), 400
 
     return jsonify(payload)

@@ -51,9 +51,10 @@ function debounce(func, wait, immediate) {
 
   if (isWindows) {
     // if we are on windows OS we activate the perfectScrollbar function
-    var ps = new PerfectScrollbar('.sidebar');
-    var ps = new PerfectScrollbar('.sidebar-wrapper');
-    var ps2 = new PerfectScrollbar('.main-panel');
+    ['.sidebar', '.sidebar-wrapper', '.main-panel'].forEach(function(selector) {
+      var element = document.querySelector(selector);
+      if (element) new PerfectScrollbar(element);
+    });
     $('html').addClass('perfect-scrollbar-on');
 
   } else {

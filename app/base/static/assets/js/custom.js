@@ -9,6 +9,9 @@ function gainzFormatImportResult(result, fileName) {
 
     message += " from " + sourceName + ".";
     message += " Skipped " + (result.skipped_count || 0) + " row(s).";
+    if (result.revision !== undefined && result.revision !== null) {
+        message += " Saved revision " + result.revision + ".";
+    }
     if (result.skipped_rows && result.skipped_rows.length) {
         var skippedSummary = result.skipped_rows.slice(0, 3).map(function(row) {
             return "row " + (row.source_row || "N/A") + ": " + (row.reason || "not imported");
@@ -24,10 +27,12 @@ function gainzFormatImportResult(result, fileName) {
         message += " Gainz automatically added " + result.auto_link.links_created + " FIFO basis link(s) for missing cost basis.";
     }
 
-    if (warnings.length > 0) {
-        message += " Review " + warnings.length + " warning(s) below before relying on generated reports.";
-    } else {
-        message += " Next: import more files, then continue to Declare Holdings.";
+    var pendingEvents = result.data_summary ? Number(result.data_summary.unreviewed_import_warning_count || 0) : warnings.length;
+    var inputIssues = result.data_summary ? Number(result.data_summary.input_reliability_failure_count || 0) : 0;
+    if (pendingEvents > 0 || inputIssues > 0) {
+        message += " Next: review " + pendingEvents + " source event(s) needing decisions and " + inputIssues + " source-input issue(s). You can add records to investigate.";
+    } else if (!(result.demo_profile && result.demo_profile.guidance)) {
+        message += " Next: add another source or confirm the source list.";
     }
 
     if (result.demo_profile && result.demo_profile.guidance) {
@@ -47,10 +52,32 @@ function gainzFocusImportStatus(selector) {
     target.scrollIntoView({behavior: "smooth", block: "start"});
 }
 
+function gainzUpdateSourceReceipt(summary) {
+    if (!summary || (summary.transaction_count || 0) <= 0) {
+        return;
+    }
+    $("#gainz_source_receipt").prop("hidden", false);
+    $("#gainz_source_receipt_imported").text(summary.transaction_count || 0);
+    $("#gainz_source_receipt_sources").text(summary.source_count || 0);
+    $("#gainz_source_receipt_warnings").text(summary.unreviewed_import_warning_count || 0);
+    $("#gainz_source_receipt_overlaps").text((summary.source_overlaps || []).length);
+    if (summary.row_accounting) {
+        $("#source_row_counts").prop("hidden", false).find("[data-row-count]").each(function () {
+            $(this).text(summary.row_accounting[$(this).attr("data-row-count")]);
+        });
+        $("#unavailable_source_counts").prop("hidden", !summary.row_accounting.unavailable_sources);
+    }
+    $("#import_source_heading").text("Source files in this review");
+    $("#import_source_description").text("Add another CSV only if it contains activity that is not already represented.");
+    if ($("body").hasClass("gainz-guided-body")) {
+        $(".gainz-source-heading .import-demo-button").closest("div").removeClass("d-flex").prop("hidden", true);
+    }
+}
+
 function gainzShowImportResult(result, fileName, alertClass) {
     var warnings = result.warnings || [];
     var warningRows = result.data_summary ? (result.data_summary.import_warning_rows || []) : (result.warning_rows || []);
-    var unresolvedWarningRows = result.data_summary ? (result.data_summary.unresolved_import_warning_rows || []) : [];
+    var unresolvedWarningRows = result.data_summary ? (result.data_summary.unreviewed_import_warning_rows || []) : [];
     var resultClass = alertClass || (warnings.length > 0 ? "alert-warning" : "alert-info");
 
     $("#import_upload_result")
@@ -72,11 +99,19 @@ function gainzShowImportResult(result, fileName, alertClass) {
     }
 
     if (result.data_summary) {
+        var receiptCount = result.data_summary.import_receipt_count || 0;
+        var revision = result.save_summary ? result.save_summary.revision : result.revision;
+        if (revision !== undefined && revision !== null) {
+            $("#import_continue_revision").text(revision);
+            $("#import_continue_receipt_count").text(receiptCount);
+            $("#import_continue_receipt").prop("hidden", !receiptCount || !result.data_summary.transaction_count);
+        }
         gainzSetSourceOverlapWorkflow(result.data_summary.source_overlaps || []);
         gainzRenderDataSources(result.data_summary);
         gainzUpdateImportContinuePanel(result.data_summary);
         gainzUpdateImportCurrentDecision(result.data_summary);
         gainzUpdateImportReceipts(result.data_summary);
+        gainzUpdateSourceReceipt(result.data_summary);
     }
     gainzFocusImportStatus("#import_upload_result");
 }
@@ -120,9 +155,19 @@ function gainzRenderNativeImportPreview(result, fileName) {
             : "Gainz recognized Coinbase's dual-leg raw schema. Review how acquired and disposed legs will be split before importing."
     );
     var summary = $("#native_import_preview_summary").empty();
+    var typeCounts = preview.row_counts_by_type || {};
+    var classification = ["Buy", "Sell", "Send", "Receive"].map(function(type) {
+        return type + ": " + (typeCounts[type] || 0);
+    });
+    Object.keys(typeCounts).sort().forEach(function(type) {
+        if (["Buy", "Sell", "Send", "Receive"].indexOf(type) === -1) {
+            classification.push(type + ": " + typeCounts[type]);
+        }
+    });
     var metrics = [
         ["Source rows", preview.source_rows || 0],
         ["Resulting transaction legs", preview.output_rows || 0],
+        ["How these legs will be recorded", classification.join(" / ")],
         ["Source rows left unimported", preview.skipped_source_rows || 0],
         ["Source-reported proceeds", gainzImportMoney(preview.source_reported_proceeds)],
         ["Source-reported basis", gainzImportMoney(preview.source_reported_basis)],
@@ -241,35 +286,51 @@ function gainzUpdateImportContinuePanel(summary) {
     }
 
     var transactionCount = summary.transaction_count || 0;
-    var unresolvedWarnings = summary.unresolved_import_warning_count || 0;
+    var unreviewedWarnings = summary.unreviewed_import_warning_count || 0;
     var integrityFailures = summary.input_reliability_failure_count || 0;
-    var canContinue = transactionCount > 0 && unresolvedWarnings === 0 && integrityFailures === 0;
+    var canContinue = transactionCount > 0 && unreviewedWarnings === 0 && integrityFailures === 0;
     var action = panel.find(".import-continue-action");
+    var addSourceAction = panel.find(".import-add-source-action");
     var message = panel.find(".import-continue-message");
     var heading = panel.find("strong").first();
+    var guidedImport = String(panel.attr("data-guided-import") || "0") === "1";
 
     panel
         .removeClass("alert-success alert-warning")
         .addClass(canContinue ? "alert-success" : "alert-warning");
 
     if (transactionCount > 0) {
-        heading.text(canContinue ? "Import data is ready for the next step." : "Import data is loaded, but review is still needed.");
+        heading.text(
+            canContinue && guidedImport
+                ? "Do you have another source file to add?"
+                : canContinue
+                    ? "Import data is ready for the next step."
+                    : "Import data is loaded, but review is still needed."
+        );
         if (canContinue) {
-            message.text("Continue when you have loaded the source files you want included in this review pass.");
+            message.text(
+                guidedImport
+                    ? "Add another exchange, wallet, or app file if one belongs in this review. Otherwise, confirm that the current source list is complete."
+                    : "Continue when you have loaded the source files you want included in this review pass."
+            );
         } else if (integrityFailures > 0) {
             message.text(
                 "Correct or re-import " + integrityFailures + " source row" +
                 (integrityFailures === 1 ? "" : "s") +
-                " that failed quantity/value consistency checks before continuing."
+                " with an unresolved source interpretation, completeness, or value problem before relying on tax totals."
             );
         } else {
             message.text(
-                "Review " + unresolvedWarnings + " unresolved import warning" +
-                (unresolvedWarnings === 1 ? "" : "s") +
-                " before moving to Declare Holdings."
+                "Review " + unreviewedWarnings + " import warning" +
+                (unreviewedWarnings === 1 ? "" : "s") +
+                " before moving to Current Holdings."
             );
         }
         action.toggle(canContinue);
+        addSourceAction.show().text(canContinue ? "Add another source" : "Add a source to investigate");
+        if (guidedImport) {
+            $(".gainz-guided-upload-controls").prop("hidden", true);
+        }
         panel.show();
     } else {
         panel.hide();
@@ -333,11 +394,21 @@ function gainzUpdateImportEconomics(summary) {
 
 function gainzUpdateImportCurrentDecision(summary) {
     var panel = $("#import_current_decision");
-    if (panel.length === 0 || !summary) {
+    if (!summary) {
         return;
     }
 
-    var warningRows = summary.unresolved_import_warning_rows || [];
+    if (String($('#import_continue_panel').attr('data-guided-import')) === '1') {
+        var guidedTitle = Number(summary.unreviewed_import_warning_count || 0) > 0
+            ? 'Review the next source event'
+            : Number(summary.input_reliability_failure_count || 0) > 0
+                ? 'What source information still needs correction?'
+                : 'Do you have another source file to add?';
+        $('.gainz-import-hero h1').text(guidedTitle);
+        $('.gainz-import-hero .gainz-stage-kicker').text('Source review');
+    }
+
+    var warningRows = summary.unreviewed_import_warning_rows || [];
     var sourceOverlaps = summary.source_overlaps || [];
     var transactionCount = summary.transaction_count || 0;
     var task = "Upload source data";
@@ -347,9 +418,9 @@ function gainzUpdateImportCurrentDecision(summary) {
     if (warningRows.length > 0) {
         var firstWarning = warningRows[0] || {};
         var firstOption = (firstWarning.decision_options || [])[0] || {};
-        task = "Decide what row " + (firstWarning.row || "this row") + " represents";
+        task = firstWarning.current_task || ("Decide what row " + (firstWarning.row || "this row") + " represents");
         why = firstWarning.card_title || firstWarning.issue || "Gainz found an import warning.";
-        bestAction = firstOption.label || "Answer the warning card below.";
+        bestAction = firstWarning.best_next_action || firstOption.label || "Answer the warning card below.";
     } else if (sourceOverlaps.length > 0) {
         task = "Review possible duplicate source files";
         why = "Gainz found files that may cover the same activity.";
@@ -537,7 +608,8 @@ function gainzOpenAdvancedImport() {
 function gainzImportWarningDecisionLabel(decision) {
     return {
         true_zero_value_transfer: "Own wallet/account transfer",
-        needs_manual_usd_value: "Sold, spent, or paid to someone",
+        owner_transfer_missing_receive: "Own wallet/account; receiving record still missing",
+        needs_manual_usd_value: "Left my ownership; value still needed",
         unknown_needs_research: "I do not know yet",
         ignore_for_now: "Leave unresolved for draft only",
         note: "Add note"
@@ -772,8 +844,8 @@ function gainzRenderImportWarningTable(tableSelector, rows) {
                 .val(row.review_note || "");
             actionCell.append(noteInput);
             (row.decision_options || [
-                { decision: "true_zero_value_transfer", label: "This went to my own wallet/account", style: "primary" },
-                { decision: "needs_manual_usd_value", label: "This was sold, spent, or paid to someone", style: "secondary" },
+                { decision: "owner_transfer_missing_receive", label: "It went to my own wallet/account; the receive is missing", style: "primary" },
+                { decision: "needs_manual_usd_value", label: "It left my ownership; I need to record what I received", style: "secondary" },
                 { decision: "unknown_needs_research", label: "I do not know yet", style: "secondary" },
                 { decision: "ignore_for_now", label: "Leave unresolved for draft only", style: "quiet" }
             ]).forEach(function(action) {
@@ -808,8 +880,8 @@ function gainzImportWarningOptionClass(option) {
 function gainzBuildImportWarningDecisionActions(row) {
     var decisionActions = $('<div class="guided-review-actions mt-2" role="group" aria-label="Import warning decisions"></div>');
     var options = row.decision_options || [
-        { decision: "true_zero_value_transfer", label: "This went to my own wallet/account", style: "primary" },
-        { decision: "needs_manual_usd_value", label: "This was sold, spent, or paid to someone", style: "secondary" },
+        { decision: "owner_transfer_missing_receive", label: "It went to my own wallet/account; the receive is missing", style: "primary" },
+        { decision: "needs_manual_usd_value", label: "It left my ownership; I need to record what I received", style: "secondary" },
         { decision: "unknown_needs_research", label: "I do not know yet", style: "secondary" },
         { decision: "ignore_for_now", label: "Leave unresolved for draft only", style: "quiet" }
     ];
@@ -889,8 +961,10 @@ function gainzRenderFirstImportWarning(panelSelector, rows, options) {
         ["Source", row.source || "Current import"],
         ["Row", row.row || "N/A"],
         ["Transaction", row.raw_row_type || row.row_type || "N/A"],
+        ["Imported as", row.imported_type || row.row_type || "N/A"],
+        ["Date", row.row_date || "N/A"],
         ["Amount", (row.quantity || "N/A") + (row.asset ? " " + row.asset : "")],
-        ["USD amount", row.raw_usd_amount || "$0"],
+        ["Source USD value (not sale proceeds for transfers)", row.raw_usd_amount || "Not provided"],
         ["Note", row.notes || "N/A"],
         ["Decision", (row.decision_label || "Not reviewed") + (row.review_note ? ": " + row.review_note : "")]
     ].forEach(function(item) {
@@ -911,7 +985,7 @@ function gainzRenderFirstImportWarning(panelSelector, rows, options) {
     if (hasDecision) {
         panel.append(
             $('<div class="alert alert-warning" role="status"></div>')
-                .text("A review decision is recorded, but this warning still blocks filing-ready output until the source row is fixed, documented, or sent for research.")
+                .text(row.decision_follow_up || "A review decision is recorded, but this warning still blocks filing-ready output until the source row is fixed, documented, or sent for research.")
         );
     }
 
@@ -919,11 +993,13 @@ function gainzRenderFirstImportWarning(panelSelector, rows, options) {
         .append($("<h3></h3>").text(title))
         .append($("<p></p>").text(row.summary || "Review this row before using generated reports."))
         .append(details)
+        .append(row.concerns && row.concerns.length > 1 ? $('<p></p>').text('Concerns for this source event: ' + row.concerns.join('; ')) : $())
         .append(row.nearby_summary ? $('<div class="alert alert-light" role="status"></div>').text(row.nearby_summary) : $())
+        .append(row.matching_receive_summary ? $('<div class="alert alert-info" role="status"></div>').text(row.matching_receive_summary) : $())
         .append($('<p class="import-warning-question"></p>').append($("<strong></strong>").text(row.question || "What happened?")))
         .append(gainzBuildImportWarningDecisionActions(row))
         .append(
-            $('<input type="text" class="form-control form-control-sm import-warning-note-input mt-3" placeholder="Optional note">')
+            $('<input type="text" class="form-control form-control-sm import-warning-note-input mt-3" placeholder="Optional: destination, what you received, USD value source, or research note">')
                 .val(row.review_note || "")
         )
         .append(gainzBuildImportWarningDisclosure(row))
@@ -933,12 +1009,11 @@ function gainzRenderFirstImportWarning(panelSelector, rows, options) {
 function gainzSetImportWarningWorkflow(panelSelector, tableSelector, warnings, warningRows, unresolvedWarningRows, options) {
     var rows = gainzNormalizeImportWarningRows(warnings, warningRows);
     options = options || {};
-    var queueRows = (
-        unresolvedWarningRows && unresolvedWarningRows.length > 0
-            ? unresolvedWarningRows
-            : rows.filter(function(row) { return !row.is_resolved; })
-    );
+    var queueRows = unresolvedWarningRows !== undefined && unresolvedWarningRows !== null
+        ? unresolvedWarningRows
+        : rows.filter(function(row) { return !row.decision; });
     var panel = $(panelSelector);
+    panel.children('strong').first().text(queueRows.length > 0 ? 'Review the next source event.' : 'Source-event decisions recorded. Unresolved items remain draft limitations.');
 
     if (panel.length === 0) {
         return;
@@ -971,7 +1046,13 @@ $(document).on("click", ".import-warning-decision-button", function() {
         return;
     }
 
+    if (reviewContext.data('saving')) return;
+    reviewContext.data('saving', true);
+    reviewContext.find('.import-warning-decision-button').prop('disabled', true);
     button.prop("disabled", true).text("Saving...");
+    var warningSaveStarted = Date.now();
+    $("#import_upload_result").removeClass('alert-danger alert-success').addClass('alert-info')
+        .text('Saving this source-event decision and writing a local revision. Keep this page open until the saved receipt appears.').show();
     var decisionLabel = gainzImportWarningDecisionLabel(button.data("decision"));
     $.ajax({
         type: "POST",
@@ -990,21 +1071,24 @@ $(document).on("click", ".import-warning-decision-button", function() {
                     "#import_warning_workflow_table",
                     data.data_summary.import_warnings || [],
                     data.data_summary.import_warning_rows || [],
-                    data.data_summary.unresolved_import_warning_rows || [],
+                    data.data_summary.unreviewed_import_warning_rows || [],
                     { recordedDecisionLabel: decisionLabel }
                 );
                 gainzUpdateImportContinuePanel(data.data_summary);
                 gainzUpdateImportCurrentDecision(data.data_summary);
+                gainzUpdateSourceReceipt(data.data_summary);
+                var unreviewedCount = data.data_summary.unreviewed_import_warning_count || 0;
                 var unresolvedCount = data.data_summary.unresolved_import_warning_count || 0;
-                var savedMessage = unresolvedCount > 0
-                    ? (data.message || "Import warning review decision saved.") + " " + unresolvedCount + " unresolved warning" + (unresolvedCount == 1 ? " remains." : "s remain.")
-                    : "All import warnings are reviewed. Continue to Declare Holdings when your source data is loaded.";
+                var savedMessage = unreviewedCount > 0
+                    ? (data.message || "Import warning review decision saved.") + " " + unreviewedCount + " warning" + (unreviewedCount == 1 ? " still needs a decision." : "s still need decisions.")
+                    : "All import warnings have decisions. " + unresolvedCount + " remain visible as draft limitations until their source issue is resolved.";
+                savedMessage += ' Saved revision ' + (data.revision === undefined ? data.save_summary.revision : data.revision) + ' in ' + ((Date.now() - warningSaveStarted) / 1000).toFixed(1) + ' seconds.';
                 $("#import_upload_result")
                     .removeClass("alert-info alert-danger alert-warning")
-                    .addClass(unresolvedCount > 0 ? "alert-warning" : "alert-success")
+                    .addClass(unreviewedCount > 0 || unresolvedCount > 0 ? "alert-warning" : "alert-success")
                     .text(savedMessage)
                     .show();
-                gainzFocusImportStatus(unresolvedCount > 0 ? "#import_warning_first_panel" : "#import_continue_panel");
+                gainzFocusImportStatus(unreviewedCount > 0 ? "#import_warning_first_panel" : "#import_continue_panel");
             }
         },
         error: function(xhr) {
@@ -1012,9 +1096,12 @@ $(document).on("click", ".import-warning-decision-button", function() {
             if (xhr.responseJSON && xhr.responseJSON.error) {
                 message = xhr.responseJSON.error;
             }
-            alert(message);
+            $("#import_upload_result").removeClass("alert-info alert-success").addClass("alert-danger").text(message).show();
+            gainzFocusImportStatus("#import_upload_result");
         },
         complete: function() {
+            reviewContext.data('saving', false);
+            reviewContext.find('.import-warning-decision-button').prop('disabled', false);
             button.prop("disabled", false).text(gainzImportWarningDecisionLabel(button.data("decision")));
         }
     });
@@ -1048,6 +1135,35 @@ $(document).on("click", ".import-warning-show-repair-button", function() {
     if (repairDetails.length) {
         repairDetails.prop("open", true);
         $("html, body").animate({ scrollTop: repairDetails.offset().top - 90 }, 250);
+    }
+});
+
+$(document).on("click", "#open_source_review_button, a[href='#source-review']", function(event) {
+    var sourceReview = document.getElementById("source-review");
+    if (!sourceReview) {
+        return;
+    }
+
+    event.preventDefault();
+    sourceReview.open = true;
+    $("#open_source_review_button").attr("aria-expanded", "true");
+
+    window.setTimeout(function() {
+        sourceReview.scrollIntoView({ behavior: "smooth", block: "start" });
+        var heading = sourceReview.querySelector("h2");
+        if (heading) {
+            heading.setAttribute("tabindex", "-1");
+            heading.focus({ preventScroll: true });
+        }
+    }, 0);
+});
+
+$(document).ready(function() {
+    var sourceReview = document.getElementById("source-review");
+    if (sourceReview) {
+        sourceReview.addEventListener("toggle", function() {
+            $("#open_source_review_button").attr("aria-expanded", sourceReview.open ? "true" : "false");
+        });
     }
 });
 
@@ -1210,6 +1326,7 @@ if (window.Dropzone) {
             this.on("sending", function (file, xhr, formData) {
                 var reviewColumns = $("#import_review_columns_before_import").is(":checked") ? "1" : "0";
                 formData.append("review_columns", reviewColumns);
+                $("#native_import_preview, #import_column_mapper").hide();
                 $("#import_selected_file_status").text("Selected " + (file.name || "CSV") + ". Importing now...");
                 $("#import_upload_result")
                     .removeClass("alert-danger alert-warning")
@@ -1245,7 +1362,7 @@ if (window.Dropzone) {
             this.on("error", function (file, response) {
                 var message = "Import failed for " + (file.name || "uploaded file") + ".";
                 if (response) {
-                    message += " " + String(response);
+                    message += " " + (response.error || String(response));
                 }
 
                 $("#import_upload_result")
@@ -1268,6 +1385,9 @@ $(document).ready(function () {
         if (target.length === 0) {
             return;
         }
+        if (hash === "#import_receipts_details") {
+            target.parents("details").prop("open", true);
+        }
         if (target.is("details")) {
             target.prop("open", true);
             return;
@@ -1276,6 +1396,9 @@ $(document).ready(function () {
     }
 
     openLinkedDetails(window.location.hash);
+    $("a[href='#import_receipts_details']").on("click", function () {
+        openLinkedDetails(this.hash);
+    });
 
     $("#upload_exchange_csv").on("change", function () {
         var input = this;
@@ -1371,32 +1494,45 @@ $(document).ready(function () {
         var originalLabel = button.text();
         var demoName = button.data("demo-name") || "demo data";
 
-        button.prop("disabled", true).text(button.data("loading-label") || "Loading Demo Data...");
-        $("#import_upload_result")
-            .removeClass("alert-danger alert-warning")
-            .addClass("alert-info")
-            .text("Loading demo data, checking for duplicate rows, and saving a revision...")
-            .show();
+        function loadDemoData() {
+            button.prop("disabled", true).text(button.data("loading-label") || "Loading Demo Data...");
+            $("#import_upload_result")
+                .removeClass("alert-danger alert-warning")
+                .addClass("alert-info")
+                .text("Loading demo data, checking for duplicate rows, and saving a revision...")
+                .show();
 
-        $.post(demoUrl)
-            .done(function (result) {
-                $("#import_column_mapper").hide();
-                gainzShowImportResult(result, demoName);
-            })
-            .fail(function (xhr) {
-                var message = "Demo import failed.";
-                if (xhr.responseJSON && xhr.responseJSON.error) {
-                    message += " " + xhr.responseJSON.error;
-                }
-                $("#import_upload_result")
-                    .removeClass("alert-info alert-warning")
-                    .addClass("alert-danger")
-                    .text(message)
-                    .show();
-            })
-            .always(function () {
-                button.prop("disabled", false).text(originalLabel);
+            $.post(demoUrl)
+                .done(function (result) {
+                    $("#import_column_mapper").hide();
+                    gainzShowImportResult(result, demoName);
+                })
+                .fail(function (xhr) {
+                    var message = "Demo import failed.";
+                    if (xhr.responseJSON && xhr.responseJSON.error) {
+                        message += " " + xhr.responseJSON.error;
+                    }
+                    $("#import_upload_result")
+                        .removeClass("alert-info alert-warning")
+                        .addClass("alert-danger")
+                        .text(message)
+                        .show();
+                })
+                .always(function () {
+                    button.prop("disabled", false).text(originalLabel);
+                });
+        }
+
+        if (button.data("replace-loaded")) {
+            gainzConfirmDialog({
+                title: "Replace the active review with demo data?",
+                message: "Gainz will save a new revision and replace the active review with synthetic records. Your earlier revision remains available in History.",
+                confirmText: "Replace with Demo",
+                onConfirm: loadDemoData
             });
+            return;
+        }
+        loadDemoData();
     });
 
     $(document).on("click", ".import-header-candidate", function () {
@@ -2296,7 +2432,7 @@ $(document).ready(function() {
         }
 
         holdingsSetReadinessBadge('Verified');
-        holdingsSetReadinessMessage(asset + ' has declared holdings, no unlinked sales, and no quantity difference in Gainz. Review supporting reports on Stats & Charts, then Export when ready.', 'success');
+        holdingsSetReadinessMessage(asset + ' has declared holdings, no unlinked sales, and no quantity difference in Gainz. Review supporting reports in Portfolio Review, then Export when ready.', 'success');
     }
 
     function holdingsLoadPrecheck(rowData) {
@@ -2561,7 +2697,7 @@ $(document).ready(function() {
                 scroll: '#eh_stats_datatable'
             },
             matched: {
-                message: 'Showing verified assets. These have no quantity difference in Gainz. Use Stats & Charts or Export to review the supporting reports.',
+                message: 'Showing verified assets. These have no quantity difference in Gainz. Use Portfolio Review or Export to review the supporting reports.',
                 scroll: '#eh_stats_datatable'
             },
             mismatch: {
@@ -2658,12 +2794,10 @@ $(document).ready(function() {
 
     function holdingsPostGapActionHtml(asset) {
         if (holdingsHasAnotherGuidedGap(asset)) {
-            return ' <button type="button" id="holdings_next_gap_button" class="btn btn-sm btn-primary ml-2">Next gap</button>' +
-                ' <a class="btn btn-sm btn-outline-primary ml-2" href="/export/review_queue?guided=1">Open Guided Review Queue</a>';
+            return ' <button type="button" id="holdings_next_gap_button" class="btn btn-sm btn-primary ml-2">Review next gap</button>';
         }
 
-        return ' <a class="btn btn-sm btn-primary ml-2" href="/export/review_queue?guided=1">Open Guided Review Queue</a>' +
-            ' <a class="btn btn-sm btn-outline-primary ml-2" href="/export/?guided=1">Continue to Reports & Export</a>';
+        return ' <a class="btn btn-sm btn-primary ml-2" href="/tax_filing_review/?guided=1">Continue to Tax Evidence</a>';
     }
 
     $('#holdings_guided_prev_asset').on('click', function() {
@@ -2689,7 +2823,7 @@ $(document).ready(function() {
         $('#holdings_workbench_section').hide();
         $('#holdings_completion_summary').text(summaryText || 'All tracked assets now have declared current holdings for this review pass.');
         $('#holdings_completion_actions').html(
-            '<a class="btn btn-sm btn-primary" href="/holdings_accounting/?guided=1&amp;mode=reconcile">Continue to Reconcile Gaps</a> ' +
+            '<a class="btn btn-sm btn-primary" href="/export/review_queue?guided=1">Continue to Resolve Gaps</a> ' +
             '<button type="button" id="holdings_edit_after_completion" class="btn btn-sm btn-outline-secondary">Edit declared holdings</button>'
         );
         holdingsSetCurrentDecision(
@@ -2698,6 +2832,9 @@ $(document).ready(function() {
             'Continue to Reconcile Gaps'
         );
         $('#holdings_completion_panel').show();
+        window.setTimeout(function() {
+            window.location.replace('/holdings_accounting/?guided=1&mode=declare&holdings_saved=1');
+        }, 500);
     }
 
     $(document).on('click', '#holdings_edit_after_completion', function() {
@@ -2748,7 +2885,7 @@ $(document).ready(function() {
         $('#holdings_guided_queue_empty')
             .removeClass('alert-success')
             .addClass('alert-info')
-            .text('All listed assets now have declared holdings. Use the completion panel to continue.')
+            .text('All listed assets now have declared holdings. Continue when the saved quantities are correct.')
             .show();
         holdingsShowDeclaredCompletion('Declared holdings for ' + savedAsset + ' saved. All listed assets now have declared holdings.');
         holdingsScrollTo('#holdings_completion_panel');
@@ -2758,7 +2895,7 @@ $(document).ready(function() {
     function holdingsRefreshBulkRows() {
         var rows = $('.bulk-holdings-row');
         rows.find('.bulk-remove-holding-row').prop('disabled', rows.length <= 1);
-        $('#bulk_set_non_primary_zero_button').text('Save These Holdings And Set The Rest To 0');
+        $('#bulk_set_non_primary_zero_button').text('Review holdings change');
     }
 
     function holdingsNewBulkRow(index) {
@@ -2924,7 +3061,44 @@ $(document).ready(function() {
             return;
         }
 
-        $('#bulk_holdings_confirm_text').text('Save current holdings as ' + holdingsDescribeBulkRows(collected.rows) + ' and set every other tracked asset to 0?');
+        if (!$('#bulk_holdings_zero_confirmation').prop('checked')) {
+            $('#bulk_holdings_message')
+                .removeClass('alert-info alert-success')
+                .addClass('alert-warning')
+                .text('Confirm that every tracked asset not listed should be recorded as 0.')
+                .show();
+            $('#bulk_holdings_zero_confirmation').focus();
+            return;
+        }
+
+        var existingRows = $('#holdings_page_context').data('existing-holdings') || [];
+        var newAssets = {};
+        collected.rows.forEach(function(row) { newAssets[row.asset] = true; });
+        var zeroedAssets = existingRows
+            .filter(function(row) { return Number(row.quantity || 0) !== 0 && !newAssets[row.asset]; })
+            .map(function(row) { return row.asset; });
+        var existingByAsset = {};
+        existingRows.forEach(function(row) { existingByAsset[row.asset] = row.quantity; });
+        var previewList = $('<ul class="gainz-holdings-change-preview"></ul>');
+        collected.rows.forEach(function(row) {
+            var previous = existingByAsset[row.asset];
+            previewList.append(
+                $('<li></li>').text(
+                    row.asset + ': ' + (previous === undefined || previous === null ? 'not previously declared' : previous) +
+                    ' to ' + row.quantity
+                )
+            );
+        });
+        zeroedAssets.forEach(function(asset) {
+            previewList.append($('<li></li>').text(asset + ': ' + existingByAsset[asset] + ' to 0'));
+        });
+        if (!zeroedAssets.length) {
+            previewList.append($('<li></li>').text('No previously nonzero asset will be set to 0.'));
+        }
+        $('#bulk_holdings_confirm_text')
+            .empty()
+            .append($('<span></span>').text('Review each saved change before continuing:'))
+            .append(previewList);
         $('#bulk_holdings_confirm_panel')
             .data('holdings-rows', collected.rows)
             .show();
@@ -2971,12 +3145,13 @@ $(document).ready(function() {
         var saveButton = $(this);
 
         if (!rowData) {
-            alert("Select an asset first.");
+            $('#holdings_save_message').removeClass('alert-success').addClass('alert-warning').text('Select an asset first.').show().attr('tabindex', '-1').focus();
             return;
         }
 
         if (!quantity) {
-            alert("Enter the current holdings quantity first.");
+            $('#holdings_save_message').removeClass('alert-success').addClass('alert-warning').text('Enter the current holdings quantity first.').show();
+            $('#holdings_quantity').focus();
             return;
         }
 
@@ -3022,7 +3197,7 @@ $(document).ready(function() {
                 holdingsAutoAdvanceAfterDeclare(rowData[0]);
             },
             error: function () {
-                alert("Declared holdings could not be saved. Please try again.");
+                $('#holdings_save_message').removeClass('alert-success').addClass('alert-warning').text('Declared holdings could not be saved. Please try again.').show().attr('tabindex', '-1').focus();
             },
             complete: function () {
                 saveButton.prop('disabled', false).text('Save Declared Holdings');
@@ -3034,7 +3209,7 @@ $(document).ready(function() {
         var rowData = holdingsSelectedAssetRow();
 
         if (!rowData) {
-            alert("Select an asset first.");
+            $('#holdings_save_message').removeClass('alert-success').addClass('alert-warning').text('Select an asset first.').show().attr('tabindex', '-1').focus();
             return;
         }
 
@@ -3164,13 +3339,13 @@ $(document).ready(function() {
                 holdingsSetCurrentDecision(
                     'Decision recorded for ' + asset,
                     'This gap is documented and remains visible for draft or CPA review.',
-                    holdingsHasAnotherGuidedGap(asset) ? 'Review the next gap.' : 'Open Guided Review Queue or continue to Reports & Export.'
+                    holdingsHasAnotherGuidedGap(asset) ? 'Review the next gap.' : 'Continue to Tax Evidence.'
                 );
                 $('#holdings_stage_callout').hide();
                 $('#holdings_guided_queue_status').text(
                     holdingsHasAnotherGuidedGap(asset)
                         ? 'Decision recorded for ' + asset + '. Choose Next gap to continue.'
-                        : 'Decision recorded for the final gap. Continue to Guided Review Queue or Reports & Export.'
+                        : 'Decision recorded for the final gap. Continue to Tax Evidence.'
                 );
                 holdingsScrollTo('#holdings_save_message');
             },
@@ -3179,7 +3354,7 @@ $(document).ready(function() {
                 if (xhr.responseJSON && xhr.responseJSON.message) {
                     message = xhr.responseJSON.message;
                 }
-                alert(message);
+                $('#holdings_save_message').removeClass('alert-success').addClass('alert-warning').text(message).show().attr('tabindex', '-1').focus();
             },
             complete: function() {
                 $('#leave_basis_unresolved_button').prop('disabled', false).text('Save Needs Research Note');
@@ -3199,7 +3374,7 @@ $(document).ready(function() {
         decision = decision || 'needs_research';
 
         if (!rowData) {
-            alert('Select an asset first.');
+            $('#holdings_save_message').removeClass('alert-success').addClass('alert-warning').text('Select an asset first.').show().attr('tabindex', '-1').focus();
             return;
         }
 
@@ -3227,7 +3402,7 @@ $(document).ready(function() {
         var asset = rowData ? rowData[0] : '';
         if (decision == 'conservative_max_gain') {
             if (!asset) {
-                alert('Select an asset first.');
+                $('#holdings_save_message').removeClass('alert-success').addClass('alert-warning').text('Select an asset first.').show().attr('tabindex', '-1').focus();
                 return;
             }
             window.location.assign(
@@ -3455,9 +3630,8 @@ $(document).ready(function() {
                 var message = data && data.message ? data.message : 'FIFO basis recalculation complete. Review generated links before using reports.';
                 message += ' Completed in ' + Math.max(1, Math.round((Date.now() - startedAt) / 1000)) + ' second(s).';
                 autoLinkShowResult(message, false);
-                window.setTimeout(function () {
-                    location.reload();
-                }, 1000);
+                message += ' Scope: ' + (data.scope || 'All Time') + '. Links before: ' + data.links_before + '; after: ' + data.links_after + '. Saved revision: ' + data.revision + '.';
+                autoLinkShowResult(message, false);
             },
             error: function () {
                 autoLinkShowResult('FIFO basis recalculation could not run. Review imports and basis lots, then try again.', true);
@@ -3558,6 +3732,16 @@ $(document).ready(function() {
         $('#stats_summary_assets_with_mismatches').text(summary.assets_with_mismatches);
         $('#stats_summary_import_warnings').text(summary.import_warnings);
         $('#stats_summary_unlinked_sales').text(summary.unlinked_sales);
+        $('#stats_summary_assets_reviewed').text(
+            (summary.verified_assets || 0) + ' of ' + (summary.asset_count || 0)
+        );
+        if (summary.next_action) {
+            $('#stats_next_action_title').text(summary.next_action.title || 'Review portfolio');
+            $('#stats_next_action_detail').text(summary.next_action.detail || 'Review the remaining portfolio items.');
+            $('#stats_next_action_link')
+                .attr('href', summary.next_action.url || '/home/')
+                .text(summary.next_action.label || 'Continue Review');
+        }
         setStatsAutoFixPanel(summary);
     }
 
@@ -3574,8 +3758,11 @@ $(document).ready(function() {
             return;
         }
 
+        var reviewRows = (rows || []).map(function(row) {
+            return [row[0], row[1], row[5], row[6], row[7]];
+        });
         $('#statspage_all_holdings_reconciliation_datatable').DataTable().clear();
-        $('#statspage_all_holdings_reconciliation_datatable').DataTable().rows.add(rows || []).draw();
+        $('#statspage_all_holdings_reconciliation_datatable').DataTable().rows.add(reviewRows).draw();
     }
 
     var formatter = new Intl.NumberFormat('en-US', {
@@ -3768,8 +3955,20 @@ $(document).ready(function() {
                 setStatsImportWarnings(return_data['import_warnings'], return_data['import_warning_rows']);
                 setStatsSummary(return_data['stats_summary']);
                 setAllHoldingsReconciliation(return_data['holdings_reconciliation_table_data']);
-                $('#collapse_sales, #collapse_8949_long, #collapse_8949_short').collapse('show');
+                var selectedStatus = '';
+                (return_data['holdings_reconciliation_data'] || []).forEach(function(item) {
+                    if (item && String(item[0] || '').toLowerCase() === 'status') {
+                        selectedStatus = item[1] || '';
+                    }
+                });
+                $('#stats_selected_asset_title').text(selectedAsset + ' portfolio review');
+                $('#stats_selected_asset_subtitle').text(
+                    (selectedStatus ? selectedStatus + '. ' : '') +
+                    'Review declared holdings, current acquisition lots, and the performance estimate below.'
+                );
+                $('#stats_selected_asset_workspace').show();
                 renderGainzChart(return_data, selectedAsset);
+                statsScrollTo('#stats_selected_asset_workspace');
             },
         });
     }
@@ -3845,12 +4044,10 @@ $(document).ready(function() {
 
         if (statuses && statuses.length > 0) {
             var statusRegex = '^(' + statuses.map(statsRegexEscape).join('|') + ')$';
-            holdingsReconciliationTable.column(6).search(statusRegex, true, false).draw();
+            holdingsReconciliationTable.column(3).search(statusRegex, true, false).draw();
         } else {
             holdingsReconciliationTable.draw();
         }
-
-        $('#collapse_portfolio_holdings_reconciliation').collapse('show');
 
         var visibleRows = holdingsReconciliationTable.rows({ filter: 'applied' }).data();
         holdingsReconciliationTable.rows().deselect();
@@ -3879,6 +4076,7 @@ $(document).ready(function() {
         statsClearHoldingsFilter();
 
         if ($('#stats_import_warnings').is(':visible')) {
+            $('#stats_import_warnings').prop('open', true);
             statsShowSummaryMessage('Showing import warnings that need review before using generated reports.');
             statsScrollTo('#stats_import_warnings');
         } else {
@@ -3893,16 +4091,10 @@ $(document).ready(function() {
         table.search('').draw();
 
         var visibleRows = statsSelectFirstVisibleAsset();
-        $('#collapse_sales').collapse('show');
-
-        if ($('#stats_auto_fix_panel').is(':visible')) {
-            statsScrollTo('#stats_auto_fix_panel');
-        } else {
-            statsScrollTo('#statspage_stats_datatable');
-        }
 
         if (visibleRows > 0) {
-            statsShowSummaryMessage('Showing assets with unlinked sales. ' + visibleRows + ' asset' + (visibleRows == 1 ? '' : 's') + ' shown; recalculate FIFO basis or inspect the selected asset.');
+            statsShowSummaryMessage('Showing assets with missing acquisition basis. Gainz already applied FIFO where supported; inspect the selected asset or add missing records.');
+            statsScrollTo('#stats_selected_asset_workspace');
         } else {
             statsShowSummaryMessage('No assets currently have unlinked sales.');
         }
@@ -4093,7 +4285,7 @@ $(document).ready(function() {
         "order": [[ 0, "asc" ]],
         "columnDefs": [
             {
-                "targets": 6,
+                "targets": 3,
                 "render": function(data, type) {
                     if (type !== 'display') {
                         return data;
@@ -4188,6 +4380,10 @@ $(document).ready(function() {
                 setStatsReconciliationWarning(data['reconciliation_status']);
                 setStatsImportWarnings(data['import_warnings'], data['import_warning_rows']);
                 setAllHoldingsReconciliation(data['holdings_reconciliation_table_data']);
+                statsClearAssetFilter();
+                statsClearHoldingsFilter();
+                $('.stats-summary-action').removeClass('active').attr('aria-pressed', 'false');
+                $('#stats_summary_action').hide().text('');
                 $('#statspage_detailed_datatable').DataTable().clear().draw();
                 $('#statspage_sells_datatable').DataTable().clear().draw();
                 $('#statspage_holdings_lots_datatable').DataTable().clear().draw();
@@ -4195,9 +4391,10 @@ $(document).ready(function() {
                 $('#s8949_table').DataTable().clear().draw();
                 $('#l8949_table').DataTable().clear().draw();
                 setStatsSummary(data['stats_summary']);
-                $('#collapse_sales, #collapse_8949_long, #collapse_8949_short').collapse('hide');
                 $('#stats_usd_spot').val('');
                 selectedStatsRowData = null;
+                $('#stats_selected_asset_workspace').hide();
+                $('#stats_selected_advanced_details').prop('open', false);
                 resetGainzChart();
 
             },
@@ -4222,8 +4419,217 @@ $(document).ready(function() {
         }
     } );
 
+    $('.gainz-advanced-details').on('toggle', function() {
+        if (!this.open) {
+            return;
+        }
+
+        window.setTimeout(function() {
+            $.fn.dataTable.tables({ visible: true, api: true }).columns.adjust().draw(false);
+        }, 0);
+    });
+
 
 } );
+
+$(document).ready(function() {
+    var priceChoicePanel = document.querySelector('[data-price-choice-panel]');
+    if (priceChoicePanel) {
+        var priceChoices = priceChoicePanel.querySelectorAll('input[name="price_method"]');
+        var priceMethods = priceChoicePanel.querySelectorAll('[data-price-method]');
+
+        function showPriceMethod(method) {
+            priceMethods.forEach(function(panel) {
+                var active = panel.getAttribute('data-price-method') === method;
+                panel.hidden = !active;
+                panel.classList.toggle('is-active', active);
+            });
+        }
+
+        priceChoices.forEach(function(choice) {
+            choice.addEventListener('change', function() {
+                if (choice.checked) {
+                    showPriceMethod(choice.value);
+                }
+            });
+        });
+        var checkedPriceChoice = priceChoicePanel.querySelector('input[name="price_method"]:checked');
+        showPriceMethod(checkedPriceChoice ? checkedPriceChoice.value : 'manual');
+    }
+
+    var networkCheckbox = document.getElementById('results_network_acknowledged');
+    var networkSubmit = document.querySelector('[data-network-submit]');
+    if (networkCheckbox && networkSubmit) {
+        function updateNetworkSubmit() {
+            networkSubmit.disabled = !networkCheckbox.checked;
+        }
+        networkCheckbox.addEventListener('change', updateNetworkSubmit);
+        updateNetworkSubmit();
+    }
+
+    var focusTarget = document.querySelector('[data-focus-on-load]');
+    if (focusTarget) {
+        focusTarget.focus();
+    }
+
+    document.querySelectorAll('[data-locked-stage]').forEach(function(button) {
+        button.addEventListener('click', function() {
+            var message = document.getElementById('gainz-stage-lock-message');
+            if (message) {
+                message.textContent = button.getAttribute('data-message');
+                message.classList.add('is-visible');
+            }
+        });
+    });
+
+    document.querySelectorAll('[data-conditional-form]').forEach(function(form) {
+        var radios = form.querySelectorAll('input[type="radio"]');
+        var conditionalFields = form.querySelectorAll('[data-show-for]');
+        function updateConditionalFields() {
+            var checked = form.querySelector('input[type="radio"]:checked');
+            var value = checked ? checked.value : '';
+            conditionalFields.forEach(function(panel) {
+                var active = panel.getAttribute('data-show-for') === value;
+                panel.hidden = !active;
+                panel.querySelectorAll('input, select, textarea').forEach(function(field) {
+                    field.disabled = !active;
+                });
+            });
+        }
+        radios.forEach(function(radio) {
+            radio.addEventListener('change', updateConditionalFields);
+        });
+        updateConditionalFields();
+    });
+
+    document.querySelectorAll('[data-professional-interview]').forEach(function(form) {
+        var steps = Array.prototype.slice.call(form.querySelectorAll('[data-professional-step]'));
+        var backButton = form.querySelector('[data-professional-back]');
+        var nextButton = form.querySelector('[data-professional-next]');
+        var previewButton = form.querySelector('[data-professional-preview]');
+        var errorPanel = form.querySelector('[data-professional-error]');
+        var currentIndex = 0;
+
+        function clearFieldErrors() {
+            form.querySelectorAll('.gainz-field-error').forEach(function(error) {
+                error.remove();
+            });
+            form.querySelectorAll('[aria-invalid="true"]').forEach(function(field) {
+                field.removeAttribute('aria-invalid');
+                field.removeAttribute('aria-describedby');
+            });
+            if (errorPanel) {
+                errorPanel.hidden = true;
+                errorPanel.textContent = '';
+            }
+        }
+
+        function showFieldError(field) {
+            clearFieldErrors();
+            var error = document.createElement('p');
+            var errorId = (field.id || 'guided-professional-field') + '-error';
+            error.id = errorId;
+            error.className = 'gainz-field-error';
+            error.textContent = field.validationMessage || 'Complete this field before continuing.';
+            field.setAttribute('aria-invalid', 'true');
+            field.setAttribute('aria-describedby', errorId);
+            field.insertAdjacentElement('afterend', error);
+            if (errorPanel) {
+                errorPanel.textContent = 'Complete the highlighted answer before continuing.';
+                errorPanel.hidden = false;
+            }
+            field.focus();
+        }
+
+        function currentStepIsValid() {
+            var fields = steps[currentIndex].querySelectorAll('input, select, textarea');
+            for (var index = 0; index < fields.length; index += 1) {
+                if (!fields[index].checkValidity()) {
+                    showFieldError(fields[index]);
+                    return false;
+                }
+            }
+            clearFieldErrors();
+            return true;
+        }
+
+        function renderProfessionalStep() {
+            steps.forEach(function(step, index) {
+                step.hidden = index !== currentIndex;
+            });
+            var finalStep = currentIndex === steps.length - 1;
+            if (nextButton) {
+                nextButton.hidden = finalStep;
+            }
+            if (previewButton) {
+                previewButton.hidden = !finalStep;
+            }
+            var heading = steps[currentIndex] && steps[currentIndex].querySelector('h2');
+            if (heading) {
+                heading.setAttribute('tabindex', '-1');
+                heading.focus();
+            }
+        }
+
+        if (nextButton) {
+            nextButton.addEventListener('click', function() {
+                if (!currentStepIsValid()) {
+                    return;
+                }
+                currentIndex = Math.min(currentIndex + 1, steps.length - 1);
+                renderProfessionalStep();
+            });
+        }
+
+        if (backButton) {
+            backButton.addEventListener('click', function() {
+                clearFieldErrors();
+                if (currentIndex === 0) {
+                    window.location.href = form.getAttribute('data-choice-url');
+                    return;
+                }
+                currentIndex -= 1;
+                renderProfessionalStep();
+            });
+        }
+
+        form.addEventListener('submit', function(event) {
+            if (!currentStepIsValid()) {
+                event.preventDefault();
+            }
+        });
+
+        renderProfessionalStep();
+    });
+
+    document.querySelectorAll('[data-impact-interview]').forEach(function(form) {
+        var reviewStep = form.querySelector('[data-impact-step="7"]');
+        var attestationStep = form.querySelector('[data-impact-step="8"]');
+        var nextButton = form.querySelector('[data-impact-next]');
+        var backButton = form.querySelector('[data-impact-back]');
+
+        function showAttestation(show) {
+            reviewStep.hidden = show;
+            attestationStep.hidden = !show;
+            var heading = (show ? attestationStep : reviewStep).querySelector('h2');
+            if (heading) {
+                heading.setAttribute('tabindex', '-1');
+                heading.focus();
+            }
+        }
+
+        if (nextButton) {
+            nextButton.addEventListener('click', function() {
+                showAttestation(true);
+            });
+        }
+        if (backButton) {
+            backButton.addEventListener('click', function() {
+                showAttestation(false);
+            });
+        }
+    });
+});
 
 
 
@@ -4356,8 +4762,10 @@ $(document).ready(function() {
             contentType: 'application/json',
             success: function (data) {
                 var outputPath = exportResponsePath(data);
-                $('#export_button_text').text("Export saved to " + outputPath);
-                alert("Export saved to " + outputPath)
+                $('#export_button_text')
+                    .removeClass('text-danger')
+                    .addClass('gainz-inline-success')
+                    .text("Workbook saved to " + outputPath);
             },
             error: function (xhr) {
                 var message = "Export failed. Check the output folder and app log, then try again.";
@@ -4365,6 +4773,7 @@ $(document).ready(function() {
                     message = xhr.responseJSON.message;
                 }
                 $('#export_button_text').text(message);
+                $('#export_button_text').addClass('text-danger');
             },
         });
     });
@@ -4387,7 +4796,7 @@ $(document).ready(function() {
                 if (data && data.success_url) {
                     window.location.href = data.success_url;
                 } else {
-                    alert("Audit packet saved to " + outputPath)
+                    $('#export_button_text').removeClass('text-danger').addClass('gainz-inline-success').text("Audit packet saved to " + outputPath);
                 }
             },
             error: function (xhr) {
@@ -4396,6 +4805,40 @@ $(document).ready(function() {
                     message = xhr.responseJSON.message;
                 }
                 $('#export_button_text').text(message);
+            },
+        });
+    });
+
+    $("#both_output_button").click(function(){
+        if (!exportReadyForOutput()) {
+            return;
+        }
+
+        var button = $(this);
+        button.prop('disabled', true);
+        $('#export_button_text').removeClass('text-danger').text('Generating the audit packet and separate workbook...');
+        $.ajax({
+            type: "POST",
+            url: "/export/both",
+            data: JSON.stringify(exportOutputPayload()),
+            dataType: "json",
+            contentType: 'application/json',
+            success: function (data) {
+                $('#export_button_text')
+                    .removeClass('text-danger')
+                    .addClass('gainz-inline-success')
+                    .text('Packet and workbook saved locally.');
+                if (data && data.success_url) {
+                    window.location.href = data.success_url;
+                }
+            },
+            error: function (xhr) {
+                var message = 'Output failed. Gainz did not complete both requested files.';
+                if (xhr.responseJSON && xhr.responseJSON.message) {
+                    message = xhr.responseJSON.message;
+                }
+                $('#export_button_text').addClass('text-danger').text(message);
+                button.prop('disabled', false);
             },
         });
     });
@@ -5080,6 +5523,8 @@ $(document).ready(function() {
 
     var batch_data = {};
     var selectedModelRow = null;
+    var selectedModelAsset = null;
+    var modelCanCalculate = false;
 
     function modelSetWarnings(warnings) {
         var warningBox = $('#model_warnings');
@@ -5120,17 +5565,73 @@ $(document).ready(function() {
         $('#model_result_panel').show();
     }
 
+    function modelCellText(value) {
+        return $('<div>').html(value == null ? '' : String(value)).text().trim();
+    }
+
+    function modelResetEstimate() {
+        batch_data = {};
+        $('#model_result_panel').hide();
+        $('#model_batch_options').empty();
+        modelBatchTable.clear().draw();
+        allModelLotsTable.clear().draw();
+        $('#model_quantity, #total_in_usd, #model_usd_spot').val('');
+    }
+
+    function modelSelectAsset(rowData) {
+        selectedModelRow = rowData;
+        selectedModelAsset = modelCellText(rowData[0]);
+
+        var declaredText = modelCellText(rowData[1]);
+        var supportedText = modelCellText(rowData[2]);
+        var availableText = modelCellText(rowData[3]);
+        var statusText = modelCellText(rowData[4]);
+        var nextAction = modelCellText(rowData[5]);
+        var declaredQuantity = gainzParseDisplayNumber(declaredText);
+        var availableQuantity = gainzParseDisplayNumber(availableText);
+        var hasDeclaredHoldings = declaredText.toUpperCase() !== 'N/A' && Number.isFinite(declaredQuantity);
+
+        modelCanCalculate = hasDeclaredHoldings && declaredQuantity > 0.000000001 &&
+            Number.isFinite(availableQuantity) && availableQuantity > 0.000000001;
+
+        $('#model_context_asset').text(selectedModelAsset);
+        $('#model_context_declared').text(declaredText + (hasDeclaredHoldings ? ' ' + selectedModelAsset : ''));
+        $('#model_context_supported').text(supportedText + ' ' + selectedModelAsset);
+        $('#model_context_available').text(availableText + ' ' + selectedModelAsset);
+        $('#model_context_status').text(statusText);
+        $('#model_asset_context').show();
+        $('#model_selected_asset').text(selectedModelAsset + ' selected. ' + nextAction);
+
+        $('#model_quantity, #total_in_usd, #model_usd_spot').prop('disabled', !modelCanCalculate);
+        $('#model_submit').prop('disabled', !modelCanCalculate).text('Calculate sale estimate');
+        modelResetEstimate();
+
+        if (!hasDeclaredHoldings) {
+            modelSetWarnings(['Declare current ' + selectedModelAsset + ' holdings before modeling a sale.']);
+        } else if (declaredQuantity <= 0.000000001) {
+            modelSetWarnings(['Your declared ' + selectedModelAsset + ' holdings are 0, so there is no current quantity available to model.']);
+        } else if (!Number.isFinite(availableQuantity) || availableQuantity <= 0.000000001) {
+            modelSetWarnings(['Gainz cannot calculate a supported gain or loss until acquisition basis is available for ' + selectedModelAsset + '.']);
+        } else if (availableQuantity + 0.000000001 < declaredQuantity) {
+            modelSetWarnings([
+                'Gainz can fully model up to ' + availableText + ' ' + selectedModelAsset +
+                '. The rest of your declared holdings still need acquisition basis.'
+            ]);
+        } else {
+            modelSetWarnings([]);
+        }
+    }
+
     $('#model_stats_datatable tbody').on( 'click', 'tr', function () {
-        selectedModelRow = modelStatsTable.row(this).data();
-        $('#model_submit').prop('disabled', false);
-        if (selectedModelRow) {
-            $('#model_selected_asset').text(selectedModelRow[0] + ' selected');
+        var rowData = modelStatsTable.row(this).data();
+        if (rowData) {
+            modelSelectAsset(rowData);
         }
     });
 
     $('#model_submit').on('click', function () {
-        if (!selectedModelRow) {
-            alert('Select an asset first.');
+        if (!selectedModelRow || !selectedModelAsset || !modelCanCalculate) {
+            modelSetWarnings(['Select an asset with declared holdings and supported acquisition lots first.']);
             return;
         }
 
@@ -5141,7 +5642,7 @@ $(document).ready(function() {
             type: "POST",
             url: "/model/selected_asset",
             data: JSON.stringify({
-                'row_data': selectedModelRow,
+                'row_data': [selectedModelAsset],
                 'usd_spot': $('#model_usd_spot').val(),
                 'quantity': $('#model_quantity').val(),
                 'total_in_usd': $('#total_in_usd').val()
@@ -5164,6 +5665,9 @@ $(document).ready(function() {
 
                 $('#model_quantity').val(data.potential_sale_quantity_display || data.potential_sale_quantity);
                 $('#total_in_usd').val(data.total_in_usd);
+                $('#model_context_declared').text(data.declared_holdings + ' ' + data.asset);
+                $('#model_context_supported').text(data.supported_quantity + ' ' + data.asset);
+                $('#model_context_available').text(data.available_quantity + ' ' + data.asset);
                 allModelLotsTable.clear();
                 allModelLotsTable.rows.add(data.all_linkable_buys_datatable || []).draw();
                 modelSetWarnings(data.warnings);
@@ -5185,7 +5689,7 @@ $(document).ready(function() {
                 modelSetWarnings([message]);
             },
             complete: function () {
-                button.prop('disabled', false).text('Model FIFO Sale');
+                button.prop('disabled', !modelCanCalculate).text('Calculate sale estimate');
             },
         });
     } );
@@ -5195,6 +5699,14 @@ $(document).ready(function() {
         modelRenderBatch($(this).find(":selected").val());
 
      });
+
+    $('.model-current-lots-details').on('toggle', function() {
+        if (this.open) {
+            window.setTimeout(function() {
+                allModelLotsTable.columns.adjust().draw(false);
+            }, 0);
+        }
+    });
 
 
 
@@ -5207,3 +5719,18 @@ $(document).ready(function() {
 
 
 } );
+document.addEventListener('submit', function(event) {
+    var form = event.target;
+    if (!form.matches('form[data-save-once]')) return;
+    if (form.dataset.saving === '1') { event.preventDefault(); return; }
+    form.dataset.saving = '1';
+    if (event.submitter && event.submitter.name) {
+        var choice = document.createElement('input');
+        choice.type = 'hidden'; choice.name = event.submitter.name; choice.value = event.submitter.value;
+        form.appendChild(choice);
+    }
+    form.querySelectorAll('button[type="submit"], button:not([type])').forEach(function(button) { button.disabled = true; });
+    var receipt = document.createElement('p');
+    receipt.setAttribute('role', 'status'); receipt.textContent = 'Saving locally; keep this page open for the revision receipt.';
+    form.appendChild(receipt);
+});

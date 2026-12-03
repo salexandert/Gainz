@@ -29,6 +29,7 @@ TAX_YEAR_RECORD_COLUMNS = [
     "evidence_reference",
     "notes",
     "updated_at",
+    "totals_scope", "reported_short_gain_loss", "reported_long_gain_loss", "tax_paid_scope",
 ]
 TAX_EVIDENCE_RECORD_COLUMNS = [
     "evidence_id",
@@ -39,6 +40,9 @@ TAX_EVIDENCE_RECORD_COLUMNS = [
     "copy_to_packet",
     "notes",
     "updated_at",
+    "reviewed_facts_json",
+    "detection_reviewed_at",
+    "detection_source_sha256",
 ]
 IMPORT_WARNING_REVIEW_COLUMNS = [
     "warning",
@@ -104,6 +108,9 @@ IMPORT_RECEIPT_COLUMNS = [
     "reason",
     "affects_calculations",
     "input_reliability_status",
+    "imported_type", "quantity", "gross_usd", "fee_usd", "net_usd",
+    "repair_receipt", "previous_type", "recalculation_revision",
+    "header_row", "data_start_row", "column_mapping_json", "duplicate_of_uid",
 ]
 
 
@@ -190,6 +197,7 @@ def _restore_transaction_economics(transaction, row):
             _first_row_value(row, "input_reliability_status") or "NOT_CHECKED"
         ),
         source_leg=_first_row_value(row, "source_leg") or "",
+        source_event_type=_first_row_value(row, "source_event_type") or "",
     )
     return transaction
 
@@ -338,6 +346,35 @@ class Transactions:
         self.asset_objects.append(asset_object)
         return asset_object
 
+    def get_market_price(self, asset):
+        asset = asset.upper()
+        for asset_object in self.asset_objects:
+            if asset_object.symbol == asset:
+                return {
+                    "price_usd": getattr(asset_object, "market_price_usd", None),
+                    "as_of": getattr(asset_object, "market_price_as_of", ""),
+                    "source": getattr(asset_object, "market_price_source", ""),
+                }
+
+        return {"price_usd": None, "as_of": "", "source": ""}
+
+    def set_market_price(self, asset, price_usd, as_of="", source=""):
+        asset = asset.upper()
+        price_usd = _float_or_none(price_usd)
+
+        asset_object = next(
+            (item for item in self.asset_objects if item.symbol == asset),
+            None,
+        )
+        if asset_object is None:
+            asset_object = Asset(symbol=asset)
+            self.asset_objects.append(asset_object)
+
+        asset_object.market_price_usd = price_usd
+        asset_object.market_price_as_of = _string_or_empty(as_of) if price_usd else ""
+        asset_object.market_price_source = _string_or_empty(source) if price_usd else ""
+        return asset_object
+
     def load(self, filename=None):
         # Check if the file is a valid zip file
         if not zipfile.is_zipfile(filename):
@@ -371,9 +408,19 @@ class Transactions:
             "Import Row Receipts",
             IMPORT_RECEIPT_COLUMNS,
         )
+        for receipt in self.import_receipts:
+            for field in ('quantity', 'gross_usd', 'fee_usd', 'net_usd'):
+                receipt[field] = _float_or_none(receipt.get(field))
+            for field in ('source_row', 'recalculation_revision'):
+                value = _float_or_none(receipt.get(field))
+                receipt[field] = int(value) if value is not None else None
+            receipt['affects_calculations'] = _bool_from_cell(receipt.get('affects_calculations'))
 
         # Read Previously saved data into pandas df - Transactions
         trans_df = pd.read_excel(filename, sheet_name='All Transactions', converters = {'my_str_column': list})
+        if trans_df.empty:
+            # Evidence-only revisions written before any import have no transaction headers.
+            trans_df = trans_df.reindex(columns=trans_df.columns.union(['trans_type', 'time_stamp'], sort=False))
         trans_df.reset_index(inplace=True)
 
         # Read Previously saved data into pandas df - Conversions
@@ -462,7 +509,13 @@ class Transactions:
             else LEGACY_ASSET_HOLDINGS_COLUMN
         )
         for index, row in asset_df.iterrows():
-            asset_objects.append(Asset(symbol=row['symbol'], holdings=row[holdings_column]))
+            asset_objects.append(Asset(
+                symbol=row['symbol'],
+                holdings=row[holdings_column],
+                market_price_usd=_optional_cell(row, "market_price_usd"),
+                market_price_as_of=_optional_cell(row, "market_price_as_of"),
+                market_price_source=_optional_cell(row, "market_price_source"),
+            ))
 
         self.asset_objects = asset_objects
         imported_transactions = buys + sells + sends + receives
@@ -639,6 +692,9 @@ class Transactions:
                 "evidence_path": evidence_path,
                 "copy_to_packet": copy_to_packet,
                 "notes": notes,
+                "reviewed_facts_json": _string_or_empty(record.get('reviewed_facts_json')),
+                "detection_reviewed_at": _string_or_empty(record.get('detection_reviewed_at')),
+                "detection_source_sha256": _string_or_empty(record.get('detection_source_sha256')),
                 "updated_at": _string_or_empty(record.get("updated_at")),
             })
 
@@ -706,6 +762,10 @@ class Transactions:
                 "reported_cost_basis": _float_or_none(row.get("reported_cost_basis")),
                 "reported_gain_loss": _float_or_none(row.get("reported_gain_loss")),
                 "tax_paid": _float_or_none(row.get("tax_paid")),
+                "totals_scope": _string_or_empty(row.get('totals_scope')) or 'unconfirmed',
+                "reported_short_gain_loss": _float_or_none(row.get('reported_short_gain_loss')),
+                "reported_long_gain_loss": _float_or_none(row.get('reported_long_gain_loss')),
+                "tax_paid_scope": _string_or_empty(row.get('tax_paid_scope')) or 'unconfirmed',
                 "filing_status": _string_or_empty(row.get("filing_status")) or "Filed",
                 "evidence_reference": _string_or_empty(row.get("evidence_reference")),
                 "notes": _string_or_empty(row.get("notes")),
@@ -977,7 +1037,12 @@ class Transactions:
         filing_status="Filed",
         evidence_reference="",
         notes="",
+        totals_scope=None,
+        reported_short_gain_loss=None,
+        reported_long_gain_loss=None,
+        tax_paid_scope=None,
     ):
+        previous = self.get_tax_year_record(year) or {}
         record = {
             "year": int(year),
             "reported_proceeds": _float_or_none(reported_proceeds),
@@ -988,6 +1053,10 @@ class Transactions:
             "evidence_reference": evidence_reference or "",
             "notes": notes or "",
             "updated_at": strftime("%Y-%m-%d %H:%M:%S"),
+            "totals_scope": totals_scope or previous.get('totals_scope', 'unconfirmed'),
+            "reported_short_gain_loss": _float_or_none(reported_short_gain_loss) if reported_short_gain_loss is not None else previous.get('reported_short_gain_loss'),
+            "reported_long_gain_loss": _float_or_none(reported_long_gain_loss) if reported_long_gain_loss is not None else previous.get('reported_long_gain_loss'),
+            "tax_paid_scope": tax_paid_scope or previous.get('tax_paid_scope', 'unconfirmed'),
         }
 
         records = [
@@ -1018,6 +1087,9 @@ class Transactions:
         copy_to_packet=False,
         notes="",
         evidence_id=None,
+        reviewed_facts_json=None,
+        detection_reviewed_at=None,
+        detection_source_sha256=None,
     ):
         if year in (None, ""):
             normalized_year = None
@@ -1039,6 +1111,14 @@ class Transactions:
             "notes": notes or "",
             "updated_at": strftime("%Y-%m-%d %H:%M:%S"),
         }
+
+        existing = next((item for item in getattr(self, 'tax_evidence_records', [])
+                         if item.get('evidence_id') == record['evidence_id']), {})
+        record['reviewed_facts_json'] = (reviewed_facts_json if reviewed_facts_json is not None
+                                         else existing.get('reviewed_facts_json', ''))
+        for field, value in (('detection_reviewed_at', detection_reviewed_at),
+                             ('detection_source_sha256', detection_source_sha256)):
+            record[field] = value if value is not None else existing.get(field, '')
 
         records = [
             existing
@@ -1187,6 +1267,8 @@ class Transactions:
             ("Next action", readiness.get("next_action", "")),
             ("Generated by", "Gainz local workbook export"),
             ("Important", "Documentation support only. Review source records before filing."),
+            ("Calculation scope", (readiness.get('calculation_scope') or {}).get('status', 'Linked records only')),
+            ("Unlinked sale transactions", (readiness.get('calculation_scope') or {}).get('sales_missing_basis_count', 0)),
         ]
         input_reliability = readiness.get("input_reliability") or {}
         if not input_reliability.get("passed", True):
@@ -1356,6 +1438,7 @@ class Transactions:
             ("input_reliability_status", "Input Reliability"),
             ("source_leg", "Source Leg"),
             ("source_notes", "Source Notes"),
+            ('source_event_type', 'Original Source Event Type'),
         ]
         for column_index, (_field, label) in enumerate(columns, start=1):
             cell = sheet.cell(row=4, column=column_index, value=label)

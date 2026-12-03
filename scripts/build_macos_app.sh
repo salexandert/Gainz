@@ -5,7 +5,9 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
 python_bin="${PYTHON:-python3}"
+"$python_bin" -c "import sys, urllib3, certifi; assert sys.version_info >= (3, 10), 'Use Python 3.10+ and install requirements.txt'; assert tuple(map(int, urllib3.__version__.split('.'))) >= (2, 8, 0), 'Install requirements.txt: urllib3 2.8.0+ required'; assert tuple(map(int, certifi.__version__.split('.'))) >= (2026, 10, 19), 'Install requirements.txt: certifi 2026.10.19+ required for GHSA-6q48-6c7w-9gw2'"
 version="$(tr -d '[:space:]' < VERSION)"
+"$python_bin" -c "import pypdf; assert tuple(map(int, pypdf.__version__.split('.'))) >= (7, 1, 1), 'Install requirements.txt: pypdf 7.1.1+ required for local PDF evidence extraction'"
 dist_dir="$repo_root/dist"
 package_name="Gainz-macOS-v$version"
 package_dir="$dist_dir/$package_name"
@@ -25,7 +27,7 @@ latest_zip="$dist_dir/Gainz-macOS.zip"
   --add-data "demo_data:demo_data" \
   --add-data "Templates:Templates" \
   --add-data "Tax Forms:Tax Forms" \
-  --add-data "certifi:certifi" \
+  --collect-data certifi \
   --add-data "Gainz_Export_Template-DO_NOT_MODIFY.xlsx:." \
   --add-data "Import_Transactions_Template.xlsx:." \
   --hidden-import app.add_links.routes \
@@ -38,8 +40,12 @@ latest_zip="$dist_dir/Gainz-macOS.zip"
   --hidden-import app.home.routes \
   --hidden-import app.import_transactions.routes \
   --hidden-import app.model.routes \
+  --hidden-import app.results.routes \
+  --hidden-import app.privacy.routes \
+  --hidden-import app.tax_filing_review.routes \
   --hidden-import app.setting.routes \
   --hidden-import app.stats.routes \
+  --hidden-import pypdf \
   launcher.py
 
 mkdir -p "$dist_dir"

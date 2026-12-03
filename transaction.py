@@ -61,6 +61,7 @@ class Transaction:
         self.value_tolerance_usd = None
         self.input_reliability_status = "NOT_CHECKED"
         self.source_leg = ""
+        self.source_event_type = ""
 
     @property
     def fee(self):
@@ -99,6 +100,7 @@ class Transaction:
         value_tolerance_usd=None,
         input_reliability_status="NOT_CHECKED",
         source_leg="",
+        source_event_type="",
     ):
         """Attach the source row's preserved economic values to this transaction."""
         if fee not in (None, ""):
@@ -124,6 +126,7 @@ class Transaction:
             "NOT_CHECKED",
         ).upper()
         self.source_leg = self._optional_text(source_leg)
+        self.source_event_type = self._optional_text(source_event_type)
 
     @staticmethod
     def _optional_float(value):

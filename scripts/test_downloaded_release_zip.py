@@ -39,6 +39,22 @@ def checksum_value(path):
     return path.read_text(encoding="utf-8").strip().split()[0].lower()
 
 
+def verify_packet_checksums(packet):
+    checksum_file = packet / "03_manifests" / "SHA256SUMS.txt"
+    declared = {}
+    for line in checksum_file.read_text(encoding="utf-8").splitlines():
+        digest, relative_path = line.split("  ", 1)
+        if relative_path in declared:
+            raise AssertionError("Packet checksum list contains a duplicate path.")
+        declared[relative_path] = digest
+    actual = {
+        path.relative_to(packet).as_posix(): sha256(path)
+        for path in packet.rglob("*") if path.is_file() and path != checksum_file
+    }
+    if not actual or actual != declared:
+        raise AssertionError("Packet checksum list does not match the generated files and their contents.")
+
+
 def assert_port_available(host, port):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(1)
@@ -122,7 +138,7 @@ def post_json(opener, url, data):
     return opener.open(request, timeout=120)
 
 
-def post_file(opener, url, file_path, form_data=None):
+def post_file(opener, url, file_path, form_data=None, *, field_name="file", content_type="text/csv"):
     boundary = f"gainz-release-qa-{int(time.time() * 1000)}"
     body = bytearray()
 
@@ -137,8 +153,8 @@ def post_file(opener, url, file_path, form_data=None):
     body.extend(f"--{boundary}\r\n".encode("ascii"))
     body.extend(
         (
-            f'Content-Disposition: form-data; name="file"; filename="{file_path.name}"\r\n'
-            "Content-Type: text/csv\r\n\r\n"
+            f'Content-Disposition: form-data; name="{field_name}"; filename="{file_path.name}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n"
         ).encode("utf-8")
     )
     body.extend(file_path.read_bytes())
@@ -214,6 +230,10 @@ def count_manifest_rows(packet_path):
             row for row in rows
             if row["category"] == "tax_evidence" and row["status"] == "MISSING"
         ]),
+        "missing_transaction_sources": len([
+            row for row in rows
+            if row['category'] == 'source_file' and row['status'] == 'MISSING'
+        ]),
     }
 
 
@@ -227,12 +247,81 @@ def assert_money(actual, expected, label):
         raise AssertionError(f"{label} was {actual}; expected {expected:.2f}.")
 
 
+def exercise_pdf_evidence_intake(opener, base_url, evidence_dir):
+    if __package__:
+        from .synthetic_evidence_pdf import synthetic_pdf
+    else:
+        from synthetic_evidence_pdf import synthetic_pdf
+
+    clean = evidence_dir / "synthetic_2023_schedule_d_captured_2026.pdf"
+    ambiguous = evidence_dir / "synthetic_2024_ambiguous_schedule_d.pdf"
+    synthetic_pdf(clean, ["Tax Year 2024", "Total proceeds: $1,250.00",
+                          "Total cost basis: $1,300.00", "Total gain/loss: ($50.00)"])
+    synthetic_pdf(ambiguous, ["Tax Year 2024", "Line 8a Total proceeds 1250.00 1300.00 -50.00"])
+
+    def import_pdf(path):
+        with post_file(opener, f"{base_url}/tax_filing_review/evidence", path,
+                       field_name="evidence_file", content_type="application/pdf") as response:
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(response.geturl()).query)
+            page = response.read().decode("utf-8")
+        if "Review detected details" not in page or not query.get("review_document"):
+            raise AssertionError("Packaged evidence import did not offer optional document review.")
+        evidence_id = query["review_document"][0]
+        url = f"{base_url}/tax_filing_review/evidence/{urllib.parse.quote(evidence_id, safe='')}/facts?review_detection=1"
+        return evidence_id, url, page
+
+    clean_id, review_url, initial = import_pdf(clean)
+    if "Year unassigned" not in initial:
+        raise AssertionError("Conflicting PDF filename and document years were assigned without review.")
+    with post_form(opener, review_url, {"action": "review_detection", "detected_year": "2024",
+                                       "detected_type": "schedule_d"}) as response:
+        checked = response.read().decode("utf-8")
+    for expected in ("No filed totals or facts were changed", "Page 1: Total proceeds: $1,250.00",
+                     "PDF text findings (unverified)"):
+        if expected not in checked:
+            raise AssertionError(f"Packaged PDF review is missing: {expected}")
+
+    try:
+        with post_form(opener, f"{base_url}/tax_filing_review/suggested_totals/confirm", {
+                "year": "2024", "evidence_id": clean_id, "reported_proceeds": "1250"}):
+            pass
+    except urllib.error.HTTPError as exc:
+        if exc.code != 400:
+            raise
+    else:
+        raise AssertionError("The spreadsheet shortcut accepted a read-only PDF suggestion.")
+
+    ambiguous_id, ambiguous_url, _ = import_pdf(ambiguous)
+    with opener.open(ambiguous_url, timeout=30) as response:
+        if "No clearly labeled amounts were found" not in response.read().decode("utf-8"):
+            raise AssertionError("Ambiguous PDF did not direct the reviewer to the original document.")
+    return clean_id, ambiguous_id, {clean.name, ambiguous.name}
+
+
+def assert_pdf_receipt_in_packet(packet_path, clean_id, ambiguous_id, filenames):
+    manifests = packet_path / "03_manifests"
+    suggestions = json.loads((manifests / "suggested_filed_totals.json").read_text(encoding="utf-8"))
+    candidate = next((row for row in suggestions if row.get("evidence_id") == clean_id), None)
+    if not candidate or candidate.get("year") != 2024 or not candidate.get("review_only"):
+        raise AssertionError("Packet did not preserve the checked PDF year and unverified suggestion status.")
+    assert_money(candidate["reported_proceeds"], 1250, "PDF suggested proceeds")
+    assert_money(candidate["reported_cost_basis"], 1300, "PDF suggested cost basis")
+    assert_money(candidate["reported_gain_loss"], -50, "PDF suggested loss")
+    if candidate.get("tax_paid") is not None or any(row.get("evidence_id") == ambiguous_id for row in suggestions):
+        raise AssertionError("Packet promoted an ambiguous PDF amount or inferred payment.")
+    rows = [row for row in read_csv_rows(manifests / "evidence_manifest.csv")
+            if Path(row["source_path"]).name in filenames]
+    if len(rows) != len(filenames) or any(row["status"] != "REFERENCE_ONLY" or row["packet_relative_path"]
+                                         for row in rows):
+        raise AssertionError("New PDF evidence was not preserved as reference-only.")
+
+
 def apply_synthetic_professional_resolution(opener, base_url):
     queue_response = opener.open(f"{base_url}/export/review_queue?guided=1", timeout=30)
     queue_html = queue_response.read().decode("utf-8")
     if "Resolve BCH missing cost basis" not in queue_html:
         raise AssertionError("Packaged review queue did not show the synthetic BCH basis gap.")
-    if "0.30000000 BCH" not in queue_html:
+    if not re.search(r"\b0\.3(?:0{0,7})\s+BCH\b", queue_html):
         raise AssertionError("Packaged review queue did not show the exact 0.30000000 BCH gap.")
 
     item_match = re.search(
@@ -378,6 +467,87 @@ def assert_packaged_suppression_contract(opener, base_url, temp_path, output_dir
         )
 
 
+def assert_packaged_native_movement_imports(opener, base_url, temp_path):
+    fixtures = (
+        (
+            "coinbase_raw_movements.csv",
+            "Timestamp,Transaction Type,Transaction ID,Asset Acquired,"
+            "Quantity Acquired (Bought; Received; etc),Cost Basis (incl. fees and/or spread) (USD),"
+            "Asset Disposed (Sold; Sent; etc),Quantity Disposed,Proceeds (excl. fees and/or spread) (USD),Notes\n"
+            "2024-12-01 10:00:04 UTC,Send,qa-coinbase-send,,,,XRP,1.25,12.345678912345678,Synthetic movement\n",
+            {"Send": 1},
+        ),
+        (
+            "ledger_live_movements.csv",
+            "Operation Date,Currency Ticker,Operation Type,Operation Amount,Operation Fees,"
+            "Operation Hash,Account Name,Account xpub\n"
+            "2024-12-01T10:00:00Z,XRP,IN,1.25,0,qa-ledger-hash,Wallet A,synthetic\n"
+            "2024-12-01T10:00:00Z,XRP,OUT,-0.12345678912345678,0,qa-ledger-hash,Wallet A,synthetic\n",
+            {"Receive": 1, "Send": 1},
+        ),
+    )
+    for name, contents, counts in fixtures:
+        source = temp_path / name
+        source.write_text(contents, encoding="utf-8")
+        first_receipts = None
+        first_revision = None
+        for attempt in ("first", "retry", "reload"):
+            retry = attempt != "first"
+            if attempt == "reload":
+                saves = (temp_path / "data" / "saves").glob("saved_*.xlsx")
+                latest = max(saves, key=lambda path: path.stat().st_mtime_ns)
+                loaded = read_json_response(post_json(opener, f"{base_url}/history/load", {"data": [str(latest)]}))
+                if loaded != "Revision loaded.":
+                    raise AssertionError(f"Packaged app did not load the saved revision for {name}.")
+            preview = read_json_response(post_file(opener, f"{base_url}/import_transactions/", source))
+            summary = preview.get("import_preview", {})
+            if (not preview.get("native_preview_required")
+                    or summary.get("row_counts_by_type") != counts
+                    or summary.get("source_reported_proceeds") != 0):
+                raise AssertionError(f"Unexpected movement classifications in {name}: {summary}")
+            result = read_json_response(
+                post_json(opener, f"{base_url}/import_transactions/confirm_native_import", {})
+            )
+            expected = (0, sum(counts.values())) if retry else (sum(counts.values()), 0)
+            actual = (result.get("imported_count"), result.get("skipped_count"))
+            if actual != expected or result.get("source_failure"):
+                raise AssertionError(
+                    f"{name} import counts: expected {expected}, got {actual}; "
+                    f"warnings: {result.get('warnings')}"
+                )
+            receipts = [row for row in result["data_summary"]["import_receipts"] if row["source_name"] == name]
+            if len(receipts) != sum(counts.values()) or any(row["outcome"] != "Imported" for row in receipts):
+                raise AssertionError(f"{name} is missing its original imported movement receipts.")
+            identity_fields = ("source_sha256", "source_row", "source_transaction_id", "imported_type", "outcome")
+            identities = [tuple(row[key] for key in identity_fields) for row in receipts]
+            if retry and (identities != first_receipts or result["revision"] != first_revision):
+                raise AssertionError(f"Retrying {name} changed the saved receipts or revision.")
+            first_receipts, first_revision = identities, result["revision"]
+        changed = temp_path / "changed-source" / name
+        changed.parent.mkdir(exist_ok=True)
+        changed.write_bytes(source.read_bytes() + b"\n")
+        try:
+            post_file(opener, f"{base_url}/import_transactions/", changed)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 409 or "different filename" not in read_json_response(exc).get("error", ""):
+                raise
+        else:
+            raise AssertionError("A changed same-name source was not rejected.")
+        retained = temp_path / "uploads" / name
+        if sha256(retained) != sha256(source):
+            raise AssertionError("A changed upload overwrote the retained source.")
+        try:
+            retained.write_bytes(changed.read_bytes())
+            with opener.open(f"{base_url}/import_transactions/source_repairs", timeout=30) as response:
+                if f"Correction unavailable for {name}" not in response.read().decode("utf-8"):
+                    raise AssertionError("An externally changed CSV was not flagged on the repair page.")
+            with opener.open(f"{base_url}/import_transactions/source_controls", timeout=30) as response:
+                if "Source counts could not be verified." not in response.read().decode("utf-8"):
+                    raise AssertionError("Coverage accepted a source with mismatched receipt bytes.")
+        finally:
+            retained.write_bytes(source.read_bytes())
+
+
 def run_packaged_workflow_smoke(temp_path, expected_version):
     base_url = release_smoke_base_url()
     opener = build_authenticated_opener()
@@ -395,10 +565,32 @@ def run_packaged_workflow_smoke(temp_path, expected_version):
     if import_payload.get("warnings"):
         raise AssertionError(f"Synthetic fee import produced warnings: {import_payload['warnings']}")
 
+    post_form(
+        opener,
+        f"{base_url}/import_transactions/guided/complete_sources",
+        {"guided": "1"},
+    )
+    with opener.open(f"{base_url}/holdings_accounting/?guided=1&mode=declare", timeout=30) as response:
+        scope_html = response.read().decode("utf-8")
+    if "Save review scope and continue" not in scope_html or "Save 0 Holdings" in scope_html:
+        raise AssertionError("Guided holdings must ask for dated balance evidence before offering zero.")
+    holdings_payload = read_json_response(
+        post_json(
+            opener,
+            f"{base_url}/holdings_accounting/bulk_holdings",
+            {"holdings": [{"asset": "BCH", "quantity": "0"}]},
+        )
+    )
+    if holdings_payload.get("primary_asset") != "BCH":
+        raise AssertionError(
+            f"Synthetic holdings declaration failed: {holdings_payload}"
+        )
+
     apply_synthetic_professional_resolution(opener, base_url)
 
     evidence_dir = temp_path / "synthetic-evidence"
     evidence_dir.mkdir(parents=True, exist_ok=True)
+    pdf_receipt = exercise_pdf_evidence_intake(opener, base_url, evidence_dir)
     evidence_path = evidence_dir / "2024_crypto_workbook.csv"
     evidence_path.write_text(
         "Year,Reported Proceeds,Reported Cost Basis,Reported Gain Loss,Tax Paid\n"
@@ -467,12 +659,14 @@ def run_packaged_workflow_smoke(temp_path, expected_version):
         raise AssertionError("Packet success screen is missing README_FIRST open action.")
 
     packet_path = Path(packet_payload["path"])
+    verify_packet_checksums(packet_path)
     if packet_path.parent != output_dir.resolve():
         raise AssertionError("Generated packet folder did not match requested output folder.")
     packet_prefix = preview["packet_name"].split("YYYY")[0]
     if not packet_path.name.startswith(packet_prefix):
         raise AssertionError(f"Packet name {packet_path.name} did not match preview prefix {packet_prefix}.")
 
+    assert_pdf_receipt_in_packet(packet_path, *pdf_receipt)
     manifest_counts = count_manifest_rows(packet_path)
     copied_files_count = manifest_counts["copied_sources"] + manifest_counts["copied_tax_evidence"]
     if copied_files_count != preview["copied_files_count"]:
@@ -483,6 +677,13 @@ def run_packaged_workflow_smoke(temp_path, expected_version):
         raise AssertionError("Manifest should use REFERENCE_ONLY, not legacy REFERENCE, for referenced tax evidence.")
     if manifest_counts["missing_tax_evidence"] != preview["missing_tax_evidence_count"]:
         raise AssertionError("Missing evidence count did not match packet preview.")
+    if manifest_counts['missing_transaction_sources'] != preview['missing_transaction_source_count']:
+        raise AssertionError('Missing original source count did not match packet preview.')
+    brief_path = packet_path / '03_manifests' / 'cpa_review_brief.json'
+    if json.loads(brief_path.read_text(encoding='utf-8')) != preview['cpa_review_brief']:
+        raise AssertionError('CPA review brief did not match packet preview.')
+    if not (packet_path / 'CPA_REVIEW_BRIEF.md').is_file():
+        raise AssertionError('CPA review brief is missing from packet root.')
 
     assert_synthetic_fee_reports(packet_path)
 
@@ -531,6 +732,7 @@ def run_packaged_workflow_smoke(temp_path, expected_version):
         raise AssertionError("Privacy handling memo is missing reference-only evidence language.")
 
     assert_packaged_suppression_contract(opener, base_url, temp_path, output_dir)
+    assert_packaged_native_movement_imports(opener, base_url, temp_path)
 
     health_payload = wait_for_healthz(expected_version, timeout=5)
     if health_payload.get("version") != expected_version:

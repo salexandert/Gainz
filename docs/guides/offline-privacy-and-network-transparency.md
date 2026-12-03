@@ -46,6 +46,8 @@ The normal reconciliation workflow runs locally at `127.0.0.1`. Network access m
 - Support or donation links.
 - Any external resource opened from your browser outside the local Gainz workflow.
 
+**Current Holdings Estimate** also offers an optional public-price refresh. It is off by default and requires a visible confirmation. When confirmed, Gainz requests public asset-to-USD ticker values from Coinbase Exchange. The request sends symbols such as `BTC-USD` only. It does not send quantities, source files, transactions, declared holdings, wallet information, or tax data. Enter USD prices manually when you want this estimate to remain fully offline.
+
 ## OneDrive, iCloud, Dropbox, And Backups
 
 Gainz stores files at the local paths shown in Privacy Mode. If those paths are inside OneDrive, iCloud, Dropbox, Google Drive, or another synced folder, that provider may sync the files according to your system settings. Use a non-synced folder for exports or audit packets you do not want synced by another service.
@@ -71,6 +73,7 @@ Use this checklist to verify the private offline workflow:
 - Audit packets include `PRIVACY_AND_EVIDENCE_HANDLING.md` and `FOR_CPAS.md`.
 - The local password gates the browser UI but does not encrypt files on disk.
 - Website, support, donation, and GitHub links open only when clicked.
+- Public current-price lookup remains off until the user confirms the symbol-only network request.
 
 ## Reference-Only Evidence Vs Copied Evidence
 

@@ -39,7 +39,7 @@ After linking, the Form 8949-style rows and audit packet totals are generated fr
 
 Coinbase data may not include every wallet movement or external acquisition. Gainz compares declared holdings against imported buys, sells, sends, and receives so you can spot missing data before using the packet.
 
-Use **Stats & Charts** as an advanced inspection page for current-lot estimates, sales rows, Form 8949-style rows, and charts after Dashboard identifies what needs deeper review.
+Use **Portfolio Review** for asset-level status, current-lot estimates, sales rows, Form 8949-style rows, and charts after Dashboard identifies what needs deeper review.
 
 Gainz is not tax, legal, or financial advice. Use it to prepare documentation for review.
 

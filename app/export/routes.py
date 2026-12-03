@@ -14,6 +14,10 @@ from flask_login import current_user, login_required
 from utils import *
 from app.services.export_service import ExportService
 from app.services.audit_packet_service import AuditPacketService
+from app.services.holdings_performance_service import (
+    fetch_coinbase_usd_prices,
+    get_holdings_performance_summary,
+)
 from app.services.packet_plan_service import (
     CONSERVATIVE_MAX_GAIN_DISCLOSURE,
     CPA_ACQUISITION_DATE_METHODS,
@@ -87,6 +91,17 @@ def _truthy_payload_value(value):
     return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _holdings_performance_redirect(status, **values):
+    guided = "1" if _truthy_payload_value(request.form.get("guided")) else None
+    location = url_for(
+        "export_blueprint.index",
+        guided=guided,
+        price_status=status,
+        **values,
+    )
+    return redirect(f"{location}#holdings-performance")
+
+
 def _optional_money(value, label):
     text = str(value or "").strip().replace("$", "").replace(",", "")
     if not text:
@@ -104,6 +119,22 @@ def _optional_money(value, label):
         return "", f"{label.capitalize()} cannot be negative."
 
     return f"{amount:.2f}", ""
+
+
+def _optional_positive_price(value, label):
+    text = str(value or "").strip().replace("$", "").replace(",", "")
+    if not text:
+        return None, f"Enter {label}."
+
+    try:
+        amount = Decimal(text)
+    except InvalidOperation:
+        return None, f"Enter a valid {label} in U.S. dollars."
+
+    if not amount.is_finite() or amount <= 0:
+        return None, f"{label.capitalize()} must be greater than zero."
+
+    return float(amount), ""
 
 
 def _cpa_resolution_details(source):
@@ -394,8 +425,8 @@ def _resolution_preview_fingerprint(item, decision, details, note="", cpa_questi
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
-def _resolution_form_context(transactions, item_id, decision, details=None, note="", cpa_question=""):
-    context = _review_queue_context(transactions, item_id=item_id)
+def _resolution_form_context(transactions, item_id, decision, details=None, note="", cpa_question="", guided_scope=True):
+    context = _review_queue_context(transactions, item_id=item_id, guided_scope=guided_scope)
     context["selected_decision"] = decision
     context["selected_decision_label"] = WORK_ORDER_REVIEW_DECISIONS.get(decision, decision)
     if context.get("item") is None:
@@ -626,12 +657,10 @@ def _work_order_item_question(row):
 
     questions = {
         "Missing acquisition basis": (
-            f"Gainz found {asset} sales, but not the {asset} acquisition history. Can you prove the basis, "
-            "confirm it was already filed, or treat the unknown basis conservatively for CPA review?"
+            f"Do you know where this {asset} came from?"
         ),
         "Holdings explanation needed": (
-            f"Why does Gainz calculate a different {asset} balance than you declared: missing transfer, disposal, loss, "
-            "gift, duplicate source file, or another source record?"
+            f"What explains the {asset} balance difference?"
         ),
         "Current holdings missing": (
             f"What amount of {asset} do you currently hold across exchanges, wallets, and custody accounts?"
@@ -788,14 +817,16 @@ def _tax_cross_check_for_item(transactions, row):
     }
 
 
-def _review_queue_choices_for_item(row):
+def _review_queue_choices_for_item(row, transactions=None):
     blocker_type = (row or {}).get("blocker_type")
     asset = (row or {}).get("asset") or "this asset"
     values_by_type = {
+        "Original source file unavailable": ["import_missing_records", "needs_research", "sent_to_cpa"],
         "Missing acquisition basis": [
             "import_missing_records",
             "fork_airdrop_basis",
             "already_in_filed_totals",
+            "needs_research",
             "conservative_max_gain",
             "sent_to_cpa",
             "resolved",
@@ -845,15 +876,20 @@ def _review_queue_choices_for_item(row):
     values = values_by_type.get(blocker_type)
     if not values:
         return work_order_review_choices()
+    if blocker_type == 'Holdings explanation needed' and transactions is not None:
+        has_sends = any(item.trans_type == 'send' and item.symbol == asset for item in transactions)
+        if not has_sends:
+            values = [value for value in values if value not in {'classify_documented_disposal', 'keep_owner_transfer'}]
 
     label_overrides = {
         "Missing acquisition basis": {
             "import_missing_records": f"Import missing {asset} acquisition records",
             "fork_airdrop_basis": f"This {asset} came from a fork/airdrop",
             "already_in_filed_totals": "Already included in filed tax totals",
+            "needs_research": "I do not know yet",
             "conservative_max_gain": "Use $0 basis for a conservative full-proceeds gain",
             "sent_to_cpa": f"Send this {asset} gap to CPA",
-            "resolved": "Apply Professional-Directed Treatment",
+            "resolved": "Apply professional-directed treatment",
         },
         "Holdings explanation needed": {
             "import_missing_records": "I will import missing records",
@@ -881,22 +917,30 @@ def _review_queue_choices_for_item(row):
     ]
 
 
-def _review_queue_context(transactions, item_id=""):
+GUIDED_GAP_BLOCKER_TYPES = {
+    "Missing acquisition basis",
+    "Holdings explanation needed",
+    "Reviewed import warning blocker",
+    "Possible overlapping source files",
+}
+
+
+def _review_queue_context(transactions, item_id="", guided_scope=False, include_deferred=False):
     rows = _work_order_rows(transactions)
+    if guided_scope:
+        rows = [row for row in rows if row.get("blocker_type") in GUIDED_GAP_BLOCKER_TYPES]
     unreviewed = [row for row in rows if not row.get("review_decision")]
     current = None
 
     if item_id:
         current = next((row for row in rows if row.get("item_id") == item_id), None)
 
+    if current is None and include_deferred:
+        current = next((row for row in rows if row.get("review_decision")), None)
     if current is None:
         current = unreviewed[0] if unreviewed else None
 
-    index = (
-        unreviewed.index(current) + 1
-        if current in unreviewed
-        else rows.index(current) + 1 if current in rows else 0
-    )
+    index = rows.index(current) + 1 if current in rows else 0
     next_item = None
     if current and unreviewed:
         current_position = rows.index(current)
@@ -920,6 +964,16 @@ def _review_queue_context(transactions, item_id=""):
             "Missing acquisition basis",
             "Holdings explanation needed",
         }
+        if current.get('blocker_type') == 'Holdings explanation needed':
+            balance = get_holdings_reconciliation(transactions, current['asset'])
+            current['holdings_comparison'] = {
+                'declared': format_quantity(balance['declared_holdings']),
+                'calculated': format_quantity(balance['expected_holdings']),
+                'difference': format_quantity(abs(balance['difference'])),
+                'balance_cutoff': get_review_balance_context(transactions).get('balance_cutoff'),
+                'has_missing_basis': any(item.trans_type == 'sell' and item.symbol == current['asset']
+                                         and item.unlinked_quantity > .000000009 for item in transactions),
+            }
         if current["show_cpa_resolution"]:
             current["direction_date"] = current.get("direction_date") or datetime.date.today().isoformat()
             entered_by = str(getattr(current_user, "username", "") or "").strip()
@@ -990,7 +1044,7 @@ def _review_queue_context(transactions, item_id=""):
                     )
                 if not current.get("acquisition_date_method"):
                     current["acquisition_date_method"] = "documented_date"
-        choices = _review_queue_choices_for_item(current)
+        choices = _review_queue_choices_for_item(current, transactions)
         current["allowed_outcomes"] = [choice["label"] for choice in choices]
     else:
         choices = work_order_review_choices()
@@ -1048,6 +1102,7 @@ def _review_queue_context(transactions, item_id=""):
         "choices": choices,
         "cpa_resolution_choices": cpa_resolution_choices(),
         "applied_resolutions": applied_resolutions,
+        "guided_mode": guided_scope,
     }
 
 
@@ -1056,6 +1111,7 @@ def _packet_manifest_counts(packet_path):
         "copied_files": 0,
         "reference_only_tax_evidence": 0,
         "missing_tax_evidence": 0,
+        "missing_transaction_sources": 0,
     }
     manifest_path = packet_path / "03_manifests" / "evidence_manifest.csv"
     if not manifest_path.exists():
@@ -1069,6 +1125,8 @@ def _packet_manifest_counts(packet_path):
                 counts["reference_only_tax_evidence"] += 1
             if row.get("category") == "tax_evidence" and row.get("status") == "MISSING":
                 counts["missing_tax_evidence"] += 1
+            if row.get('category') == 'source_file' and row.get('status') == 'MISSING':
+                counts['missing_transaction_sources'] += 1
     return counts
 
 
@@ -1106,6 +1164,7 @@ def _packet_success_context(packet_path):
         "README_FIRST.md for the human packet orientation.",
         "PACKET_STATUS.md for readiness, blockers, warnings, and evidence counts.",
         "FOR_CPAS.md for the CPA-facing review order.",
+        "CPA_REVIEW_BRIEF.md for year-specific limits and records to request.",
         "03_manifests/evidence_manifest.csv for copied, reference-only, and missing evidence.",
         "01_reports/reconciliation_work_order.csv for unresolved review items.",
     ]
@@ -1124,6 +1183,7 @@ def _packet_success_context(packet_path):
         "copied_files_count": counts["copied_files"],
         "reference_only_files_count": counts["reference_only_tax_evidence"],
         "missing_evidence_count": counts["missing_tax_evidence"],
+        "missing_transaction_source_count": counts['missing_transaction_sources'],
         "open_blocker_groups": blocker_groups,
         "material_assumptions": summary.get("material_assumptions") or [],
         "review_first": review_first,
@@ -1132,6 +1192,7 @@ def _packet_success_context(packet_path):
             f"Packet path: {packet_path}. "
             f"Summary: {summary.get('readiness_summary', 'Open PACKET_STATUS.md for details.')}. "
             f"Copied files: {counts['copied_files']}. "
+            f"Missing original transaction files: {counts['missing_transaction_sources']}. "
             f"Reference-only tax evidence records: {counts['reference_only_tax_evidence']}. "
             f"Missing evidence paths: {counts['missing_tax_evidence']}. "
             "Recommended first files: README_FIRST.md, PACKET_STATUS.md, FOR_CPAS.md, "
@@ -1146,36 +1207,132 @@ def index():
     transactions = current_app.config['transactions']
     stats_table_data = get_stats_table_data(transactions)
     audit_readiness = get_audit_readiness_summary(transactions)
-    default_output_folder = _path_for_display(_default_packet_output_folder())
+    try:
+        selected_output_folder = _path_for_display(
+            _output_dir_for_location(_default_packet_output_folder())
+        )
+    except ValueError:
+        selected_output_folder = _path_for_display(_default_packet_output_folder())
     work_order_rows = _work_order_rows(transactions)
+    guided_mode = _guided_requested()
+    guided_question = str(request.args.get("question") or "readiness").strip().lower()
+    if guided_question not in {"readiness", "draft", "location", "type", "contents", "generate"}:
+        guided_question = "readiness"
+    guided_draft_selected = request.args.get("draft") in {"1", "true", "yes"}
+    if guided_mode and not audit_readiness["is_ready"]:
+        if guided_question not in {"readiness", "draft"} and not guided_draft_selected:
+            return redirect(url_for("export_blueprint.index", guided=1, question="readiness"))
+    elif guided_mode and audit_readiness["is_ready"] and guided_question == "draft":
+        return redirect(url_for("export_blueprint.index", guided=1, question="location"))
+    output_location_choices = [
+        {
+            "value": value,
+            "label": {
+                "detected_taxes": "Detected Taxes folder",
+                "audit_packets": "Gainz audit packet folder",
+                "exports": "Gainz workbook export folder",
+            }.get(value, value),
+            "path": _path_for_display(path),
+            "selected": value == _output_location_key(),
+        }
+        for value, path in _output_location_choices().items()
+    ]
+    if not any(row["selected"] for row in output_location_choices):
+        preferred = "detected_taxes" if _detected_tax_folder() else "audit_packets"
+        for row in output_location_choices:
+            row["selected"] = row["value"] == preferred
 
     return render_template(
-        'export.html',
+        'export_guided.html' if guided_mode else 'export.html',
         stats_table_data=stats_table_data,
         audit_readiness=audit_readiness,
         export_folder=_path_for_display(current_app.config['EXPORT_FOLDER']),
         audit_packet_folder=_path_for_display(current_app.config['AUDIT_PACKET_FOLDER']),
         detected_tax_folder=_detected_tax_folder(),
-        output_location_choices=[
-            {
-                "value": value,
-                "label": {
-                    "detected_taxes": "Detected Taxes folder",
-                    "audit_packets": "Gainz audit packet folder",
-                    "exports": "Gainz workbook export folder",
-                }.get(value, value),
-                "path": _path_for_display(path),
-                "selected": (
-                    value == "detected_taxes"
-                    if _detected_tax_folder()
-                    else value == "audit_packets"
-                ),
-            }
-            for value, path in _output_location_choices().items()
-        ],
-        packet_preview=get_packet_preview(transactions, audit_readiness, default_output_folder),
+        output_location_choices=output_location_choices,
+        packet_preview=get_packet_preview(transactions, audit_readiness, selected_output_folder),
+        holdings_performance=get_holdings_performance_summary(transactions),
         work_order_rows=work_order_rows,
         work_order_review_choices=work_order_review_choices(),
+        guided_mode=guided_mode,
+        guided_question=guided_question,
+        guided_draft_selected=guided_draft_selected,
+        selected_output_location=_output_location_key(),
+        selected_export_type=(
+            (request.args.get("output_type") or "packet").lower()
+            if (request.args.get("output_type") or "packet").lower() in {"packet", "workbook", "both"}
+            else "packet"
+        ),
+    )
+
+
+@blueprint.route('/holdings_prices', methods=['POST'])
+@login_required
+def holdings_prices():
+    transactions = current_app.config['transactions']
+    summary = get_holdings_performance_summary(transactions)
+    updates = {}
+
+    for row in summary["rows"]:
+        asset = row["asset"]
+        raw_value = str(request.form.get(f"price_{asset}") or "").strip()
+        if not raw_value:
+            continue
+
+        normalized, error = _optional_positive_price(raw_value, f"USD price for {asset}")
+        if error or normalized is None:
+            return _holdings_performance_redirect("invalid", asset=asset)
+        updates[asset] = normalized
+
+    if not updates:
+        return _holdings_performance_redirect("empty")
+
+    recorded_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    for asset, price_usd in updates.items():
+        transactions.set_market_price(
+            asset,
+            price_usd,
+            recorded_at,
+            "User-entered current price",
+        )
+
+    transactions.save(
+        description=f"Updated current-price estimates for {len(updates)} asset(s)"
+    )
+    return _holdings_performance_redirect("saved", updated=len(updates))
+
+
+@blueprint.route('/holdings_prices/refresh', methods=['POST'])
+@login_required
+def refresh_holdings_prices():
+    if not _truthy_payload_value(request.form.get("network_acknowledged")):
+        return _holdings_performance_redirect("network_acknowledgement_required")
+
+    transactions = current_app.config['transactions']
+    summary = get_holdings_performance_summary(transactions)
+    symbols = [row["asset"] for row in summary["rows"]]
+    if not symbols:
+        return _holdings_performance_redirect("no_declared_holdings")
+
+    prices, errors = fetch_coinbase_usd_prices(symbols)
+    for asset, snapshot in prices.items():
+        transactions.set_market_price(
+            asset,
+            snapshot["price_usd"],
+            snapshot["as_of"],
+            snapshot["source"],
+        )
+
+    if prices:
+        transactions.save(
+            description=f"Refreshed public current-price estimates for {len(prices)} asset(s)"
+        )
+
+    status = "refreshed" if prices else "refresh_failed"
+    return _holdings_performance_redirect(
+        status,
+        updated=len(prices),
+        failed=len(errors),
     )
 
 
@@ -1251,6 +1408,7 @@ def work_order_review():
 @login_required
 def review_queue():
     transactions = current_app.config['transactions']
+    guided_mode = _guided_requested() and request.args.get("expert") not in {"1", "true", "yes"}
     item_id = str(request.args.get("item_id") or "").strip()
     requested_asset = str(request.args.get("asset") or "").strip().upper()
     requested_decision = str(request.args.get("decision") or "").strip()
@@ -1268,21 +1426,44 @@ def review_queue():
         )
         item_id = matching_item.get("item_id", "") if matching_item else ""
 
+    conservative_unlocked = set(session.get("gainz_conservative_unlocked_items") or [])
+    saved_review = transactions.get_work_order_review(item_id) if item_id else None
+    saved_decision = str((saved_review or {}).get("decision") or "")
+    if (
+        requested_decision == "conservative_max_gain"
+        and item_id
+        and item_id not in conservative_unlocked
+        and saved_decision not in {"needs_research", "sent_to_cpa"}
+    ):
+        return redirect(url_for(
+            'export_blueprint.review_queue',
+            guided=1,
+            item_id=item_id,
+            prerequisite='records_unknown',
+        ))
+
     if requested_decision == "conservative_max_gain" and item_id:
         context = _resolution_form_context(
             transactions,
             item_id,
             requested_decision,
+            guided_scope=guided_mode,
         )
     else:
-        context = _review_queue_context(transactions, item_id=item_id)
-    return render_template("review_queue.html", **context)
+        context = _review_queue_context(
+            transactions,
+            item_id=item_id,
+            guided_scope=guided_mode,
+            include_deferred=request.args.get("revisit") in {"1", "true", "yes"},
+        )
+    return render_template("review_queue_guided.html" if guided_mode else "review_queue.html", **context)
 
 
 @blueprint.route('/review_queue/save', methods=['POST'])
 @login_required
 def review_queue_save():
     transactions = current_app.config['transactions']
+    guided_mode = _guided_requested()
     item_id = str(request.form.get("item_id") or "").strip()
     decision = str(request.form.get("decision") or "").strip()
     workflow_action = str(request.form.get("workflow_action") or "apply").strip()
@@ -1298,19 +1479,25 @@ def review_queue_save():
         None,
     )
     if item is None:
-        context = _review_queue_context(transactions)
+        context = _review_queue_context(transactions, guided_scope=guided_mode)
         context["save_error"] = "That review item is no longer open. Continue with the next item."
-        return render_template("review_queue.html", **context), 409
+        return render_template("review_queue_guided.html" if guided_mode else "review_queue.html", **context), 409
 
     if workflow_action == "configure":
+        if decision == "needs_research" and item.get("blocker_type") == "Missing acquisition basis":
+            unlocked = set(session.get("gainz_conservative_unlocked_items") or [])
+            unlocked.add(item_id)
+            session["gainz_conservative_unlocked_items"] = sorted(unlocked)
+            session.modified = True
         context = _resolution_form_context(
             transactions,
             item_id,
             decision,
             note=note,
             cpa_question=cpa_question,
+            guided_scope=guided_mode,
         )
-        return render_template("review_queue.html", **context)
+        return render_template("review_queue_guided.html" if guided_mode else "review_queue.html", **context)
 
     validation_error = detail_error or _validate_cpa_resolution(
         item or {},
@@ -1327,6 +1514,7 @@ def review_queue_save():
             details=details,
             note=note,
             cpa_question=cpa_question,
+            guided_scope=guided_mode,
         )
         context["resolution_preview"] = _resolution_impact_preview(
             transactions,
@@ -1344,12 +1532,12 @@ def review_queue_save():
                 cpa_question=cpa_question,
             ),
         }
-        return render_template("review_queue.html", **context)
+        return render_template("review_queue_guided.html" if guided_mode else "review_queue.html", **context)
 
-    preview_required = bool(item.get("blocker_type") in {
-        "Missing acquisition basis",
-        "Holdings explanation needed",
-    })
+    preview_required = bool(
+        decision in {"resolved", "conservative_max_gain"}
+        and item.get("blocker_type") in {"Missing acquisition basis", "Holdings explanation needed"}
+    )
     if workflow_action == "apply" and preview_required and not validation_error:
         pending_preview = session.get("gainz_resolution_preview") or {}
         expected_fingerprint = _resolution_preview_fingerprint(
@@ -1384,9 +1572,10 @@ def review_queue_save():
             details=details,
             note=note,
             cpa_question=cpa_question,
+            guided_scope=guided_mode,
         )
         context["save_error"] = validation_error
-        return render_template("review_queue.html", **context), 400
+        return render_template("review_queue_guided.html" if guided_mode else "review_queue.html", **context), 400
 
     transactions.set_work_order_review(
         item_id,
@@ -1412,11 +1601,11 @@ def review_queue_reverse():
         transactions.reverse_work_order_resolution(item_id, note=note)
         transactions.save(description="Reversed professional calculation resolution")
     except ValueError:
-        context = _review_queue_context(transactions)
+        context = _review_queue_context(transactions, guided_scope=_guided_requested())
         context["save_error"] = (
             "Gainz could not reverse that resolution. Refresh the queue and confirm the applied resolution still exists."
         )
-        return render_template("review_queue.html", **context), 400
+        return render_template("review_queue_guided.html" if _guided_requested() else "review_queue.html", **context), 400
     return redirect(url_for('export_blueprint.review_queue', guided=1, reversed=1))
 
 
@@ -1494,6 +1683,35 @@ def audit_packet():
 
     return jsonify({
         "path": packet_path,
+        "output_dir": str(output_dir),
+        "success_url": url_for("export_blueprint.packet_success", guided=1) if _guided_requested() else url_for("export_blueprint.packet_success"),
+    })
+
+
+@blueprint.route('/both', methods=['POST'])
+@login_required
+def workbook_and_audit_packet():
+    transactions = current_app.config['transactions']
+    draft_error = _draft_ack_error(transactions, "Workbook and audit packet output")
+    if draft_error:
+        return draft_error
+
+    try:
+        output_dir = _output_dir_for_location(_default_packet_output_folder(), create=True)
+    except ValueError:
+        return jsonify({"message": "Choose an available local Gainz output folder."}), 400
+
+    readiness = get_audit_readiness_summary(transactions)
+    packet_path = AuditPacketService(str(output_dir), str(output_dir)).create_packet(transactions)
+    workbook_path = ExportService(str(output_dir)).export_to_excel(transactions, readiness=readiness)
+    if not readiness["is_ready"]:
+        workbook_path = _draft_workbook_path(workbook_path)
+    session["last_packet_path"] = str(Path(packet_path).resolve())
+
+    return jsonify({
+        "path": packet_path,
+        "packet_path": packet_path,
+        "workbook_path": workbook_path,
         "output_dir": str(output_dir),
         "success_url": url_for("export_blueprint.packet_success", guided=1) if _guided_requested() else url_for("export_blueprint.packet_success"),
     })

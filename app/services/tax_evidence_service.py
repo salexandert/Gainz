@@ -41,6 +41,10 @@ TAX_EVIDENCE_TYPES = {
     "transaction_csv": "Transaction CSV",
     "estimate": "Estimate",
     "zero_confirmation": "Not applicable / zero confirmed",
+    "guided_year_complete": "Guided year review",
+    "review_scope": "Review year / balance cutoff",
+    "federal_filing_confirmed": "Federal filing confirmed by reviewed evidence",
+    "state_evidence": "State filing / settlement evidence",
     "other": "Other tax evidence",
 }
 
@@ -51,6 +55,8 @@ TAX_EVIDENCE_TYPE_CHOICES = [
     ("schedule_d", TAX_EVIDENCE_TYPES["schedule_d"]),
     ("payment_receipt", TAX_EVIDENCE_TYPES["payment_receipt"]),
     ("account_transcript", TAX_EVIDENCE_TYPES["account_transcript"]),
+    ('federal_filing_confirmed', TAX_EVIDENCE_TYPES['federal_filing_confirmed']),
+    ('state_evidence', TAX_EVIDENCE_TYPES['state_evidence']),
     ("crypto_workbook", TAX_EVIDENCE_TYPES["crypto_workbook"]),
     ("broker_form", TAX_EVIDENCE_TYPES["broker_form"]),
     ("transaction_csv", TAX_EVIDENCE_TYPES["transaction_csv"]),
@@ -87,7 +93,7 @@ def infer_tax_evidence_year(*values):
     return None
 
 
-def infer_tax_evidence_years_from_file(path, max_rows=300, max_sheets=8):
+def infer_tax_evidence_years_from_file(path, max_rows=300, max_sheets=8, return_details=False):
     """Find tax years in supported local evidence without interpreting money values."""
     path = Path(path)
     years = set()
@@ -129,11 +135,20 @@ def infer_tax_evidence_years_from_file(path, max_rows=300, max_sheets=8):
                 if column_index < len(values):
                     add_exact_year(values[column_index])
 
-    # A year in the file name is a useful label. A parent directory is accepted
-    # only when its entire name is the year, so a scan/run date does not create a
-    # false filing requirement.
-    add_unqualified_years(path.name)
-    add_exact_year(path.parent.name)
+    # Capture/generation dates are not tax years. Prefer an exact tax-year folder
+    # to the date a screenshot or workbook happened to be created.
+    label = re.sub(r'(?:19|20)\d{2}[-_.]\d{2}[-_.]\d{2}', '', path.stem)
+    label = re.sub(r'\d{2}[-_.]\d{2}[-_.](?:19|20)\d{2}', '', label)
+    label = _normalized_text(label)
+    label = re.sub(
+        r'\b(?:capture(?:d)?|generated|created|download(?:ed)?|scanned|saved|printed|exported)'
+        r'(?:\s+(?:on|in|at|date))?\s+(?:19|20)\d{2}\b', '', label)
+    folder_years = [int(parent.name) for parent in list(path.parents)[:5]
+                    if EXACT_YEAR_RE.fullmatch(parent.name)]
+    if folder_years:
+        years.add(folder_years[0])
+    else:
+        add_unqualified_years(label)
     try:
         if path.suffix.lower() == ".csv":
             with path.open(newline="", encoding="utf-8-sig", errors="replace") as file:
@@ -152,10 +167,20 @@ def infer_tax_evidence_years_from_file(path, max_rows=300, max_sheets=8):
                     add_table_years(sheet.iter_rows(values_only=True))
             finally:
                 workbook.close()
+        elif path.suffix.lower() == '.pdf':
+            from app.services.tax_total_extraction_service import _read_pdf_lines
+            lines, _ = _read_pdf_lines(path)
+            for line in lines:
+                add_context_years(' '.join(line))
     except (OSError, ValueError, csv.Error, BadZipFile, InvalidFileException):
         pass
 
-    return sorted(years)
+    candidates = sorted(years)
+    conflict = bool(folder_years and any(year != folder_years[0] for year in years))
+    assigned = [] if conflict else candidates
+    if return_details:
+        return {'years': assigned, 'candidate_years': candidates, 'needs_year_review': conflict}
+    return assigned
 
 
 def classify_tax_evidence(reference="", notes="", selected_type="auto"):
@@ -181,8 +206,6 @@ def classify_tax_evidence(reference="", notes="", selected_type="auto"):
         return "schedule_d"
     if any(term in text for term in ("1099", "broker", "consolidated")):
         return "broker_form"
-    if any(term in text for term in ("zero", "not applicable", "no crypto", "none reported", "n a")):
-        return "zero_confirmation"
     if any(term in text for term in ("transaction", "transactions", "coinbase", "cash app", "cashapp", "exchange export")):
         return "transaction_csv"
     if any(term in text for term in ("1040", "return", "filed", "tax return")):
@@ -211,6 +234,14 @@ def evidence_records_by_year(transactions):
     by_year = defaultdict(list)
     unassigned = []
     for record in getattr(transactions, "tax_evidence_records", []) or []:
+        if record.get('evidence_type') == 'review_scope':
+            continue
+        from app.services.evidence_provenance_service import document_facts, FACT_EVIDENCE_TYPES
+        for fact in document_facts(record):
+            if fact['active']:
+                by_year[int(fact['year'])].append({**record, 'year': fact['year'],
+                    'evidence_type': FACT_EVIDENCE_TYPES.get(fact['field'], 'other'),
+                    'reviewed_fact': fact})
         year = record.get("year")
         if year in (None, ""):
             unassigned.append(record)
@@ -246,8 +277,15 @@ def _tax_record_needs_research(record):
     return bool(record and "research" in str(record.get("filing_status") or "").lower())
 
 
+def tax_record_is_filed(record):
+    status = str((record or {}).get('filing_status') or '').strip().lower()
+    if any(term in status for term in ('research', 'unconfirmed', 'estimate', 'draft', 'not filed')):
+        return False
+    return status.split(' - ', 1)[0] in {'filed', 'amended filed', 'accepted', 'amended accepted'}
+
+
 def _record_has_confirmed_totals(record):
-    return _record_has_all_totals(record) and not _tax_record_needs_research(record)
+    return _record_has_all_totals(record) and tax_record_is_filed(record)
 
 
 def _found_summary(records, tax_record, calculated_rows):
@@ -270,6 +308,10 @@ def _found_summary(records, tax_record, calculated_rows):
 
 
 def _needs_for_status(year, status, records, tax_record):
+    if status == 'Federal filing confirmed; full Form 8949 detail still needed':
+        return f'{year}: federal filing is confirmed. Retrieve the complete filed return and Form 8949 lot detail; compare short- and long-term totals separately. A Schedule D total may cover stocks as well as crypto.'
+    if status == 'Federal filing evidence found; confirm details':
+        return f'{year}: review the IRS transcript for filing confirmation and Schedule D totals. Record the supported facts; retrieve full Form 8949 lot detail. An estimate does not override this evidence.'
     if status == "Ready":
         return "Review and keep evidence with the audit packet."
     if status == "Needs research":
@@ -349,8 +391,13 @@ def _year_inventory_status(year, calculated, tax_record, records, alignment_row)
     has_totals = _record_has_confirmed_totals(tax_record)
     has_payment_record = bool(tax_record and tax_record.get("tax_paid") is not None)
 
-    filing_status = str((tax_record or {}).get("filing_status") or "").strip().lower()
-    explicitly_filed = any(term in filing_status for term in ("filed", "amended", "accepted"))
+    explicitly_filed = tax_record_is_filed(tax_record)
+    has_transcript = _has_evidence(records, 'account_transcript')
+    federal_confirmed = explicitly_filed or _has_evidence(records, 'federal_filing_confirmed')
+    if federal_confirmed and not _has_evidence(records, 'form_8949'):
+        return 'Federal filing confirmed; full Form 8949 detail still needed', 'status-needs-review'
+    if has_transcript and not (federal_confirmed or has_filed_return):
+        return 'Federal filing evidence found; confirm details', 'status-needs-review'
     if int(year) >= datetime.now().year and not explicitly_filed:
         return "Open tax year - filing not due", "status-verified"
 
@@ -380,10 +427,7 @@ def get_tax_evidence_inventory_summary(transactions, alignment=None):
     from utils import currency, get_form_8949_totals_by_year
 
     totals_by_year = get_form_8949_totals_by_year(transactions)
-    reliability_failed = any(
-        str(getattr(transaction, "input_reliability_status", "") or "").upper() == "BLOCKING"
-        for transaction in getattr(transactions, "transactions", []) or []
-    )
+    from app.services.input_integrity_service import input_integrity_issues
     tax_records_by_year = {
         int(record["year"]): record
         for record in getattr(transactions, "tax_year_records", []) or []
@@ -395,13 +439,17 @@ def get_tax_evidence_inventory_summary(transactions, alignment=None):
         for row in (alignment or {}).get("rows", [])
     }
     for year, tax_record in tax_records_by_year.items():
-        if not evidence_by_year.get(year):
-            evidence_by_year[year].extend(_legacy_evidence_records(tax_record))
+        present_types = {row.get('evidence_type') for row in evidence_by_year.get(year, [])}
+        evidence_by_year[year].extend(row for row in _legacy_evidence_records(tax_record)
+                                     if row['evidence_type'] not in present_types)
 
-    years = set(totals_by_year) | set(tax_records_by_year) | set(evidence_by_year)
+    sale_years = {item.time_stamp.year for item in getattr(transactions, 'transactions', []) or []
+                  if item.trans_type == 'sell'}
+    years = set(totals_by_year) | set(tax_records_by_year) | set(evidence_by_year) | sale_years
 
     rows = []
     for year in sorted(years, reverse=True):
+        reliability_failed = bool(input_integrity_issues(transactions, year=year))
         calculated = totals_by_year.get(year, {
             "total": {"rows": 0, "proceeds": 0.0, "cost_basis": 0.0, "gain_loss": 0.0},
         })["total"]
@@ -418,7 +466,7 @@ def get_tax_evidence_inventory_summary(transactions, alignment=None):
             status = "Inputs not reliable"
             status_class = "status-needs-review"
             next_action = (
-                "Correct source rows that failed quantity/value consistency checks before "
+                "Correct source interpretation, completeness, or valuation issues before "
                 "reviewing calculated totals against tax evidence."
             )
         else:
@@ -439,6 +487,20 @@ def get_tax_evidence_inventory_summary(transactions, alignment=None):
             "what_gainz_found": _found_summary(records, tax_record, calculated["rows"]),
             "what_gainz_needs": next_action,
             "evidence_count": len(records),
+            "filing_facts": {
+                'federal_filing_confirmed': _has_evidence(records, 'federal_filing_confirmed') or
+                    tax_record_is_filed(tax_record),
+                'federal_transcript_found': _has_evidence(records, 'account_transcript'),
+                'full_return_present': _has_evidence(records, 'filed_return'),
+                'schedule_d_totals_confirmed': _record_has_confirmed_totals(tax_record) or any(
+                    (item.get('reviewed_fact') or {}).get('field') == 'schedule_d_totals_confirmed' for item in records),
+                'form_8949_detail_present': _has_evidence(records, 'form_8949'),
+                'payment_evidence_present': _has_evidence(records, 'payment_receipt'),
+                'state_evidence_present': _has_evidence(records, 'state_evidence'),
+                'recalculated_alignment': (alignment_rows.get(year) or {}).get('status', 'Not compared'),
+                'filed_totals_scope': (tax_record or {}).get('totals_scope') or 'Not confirmed: may include all capital assets',
+            },
+            'field_provenance': [item['reviewed_fact'] for item in records if item.get('reviewed_fact')],
         })
 
     status_counts = defaultdict(int)

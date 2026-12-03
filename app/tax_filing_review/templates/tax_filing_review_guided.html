@@ -1,0 +1,156 @@
+{% extends "base_site.html" %}
+
+{% block title %}Tax Evidence{% endblock %}
+
+{% block content %}
+<section class="gainz-interview" aria-labelledby="tax-evidence-question">
+  {% include 'document_import_receipt.html' %}
+  {% if selected_year %}
+  <header class="gainz-interview-heading">
+    <p class="gainz-question-count">Year {{ guided_year_index }} of {{ guided_review_count }}</p>
+    {% if guided_question == 'filing' %}
+    <h1 id="tax-evidence-question">For {{ selected_year }}, did you file a federal return?</h1>
+    <p>This establishes whether Gainz should look for filed crypto totals or document a filing gap.</p>
+    {% elif guided_question == 'crypto' %}
+    <h1 id="tax-evidence-question">Did the {{ selected_year }} return include crypto activity?</h1>
+    <p>A filed return does not necessarily contain Form 8949 or Schedule D crypto totals.</p>
+    {% elif guided_question == 'documents' %}
+    <h1 id="tax-evidence-question">What {{ selected_year }} crypto tax documents do you have?</h1>
+    <p>Choose one evidence path. Gainz records local references by default and does not upload them.</p>
+    {% elif guided_question == 'totals' %}
+    <h1 id="tax-evidence-question">Can you confirm the filed crypto totals for {{ selected_year }}?</h1>
+    <p>Enter numbers only from a filed return, Form 8949, Schedule D, tax-software summary, or professional workpaper.</p>
+    {% elif guided_question == 'payment' %}
+    <h1 id="tax-evidence-question">Do you have payment or refund evidence for {{ selected_year }}?</h1>
+    <p>This evidence is separate from crypto totals. Gainz will not attribute a general tax payment to crypto without support.</p>
+    {% else %}
+    <h1 id="tax-evidence-question">Review the {{ selected_year }} evidence receipt</h1>
+    <p>Confirm what was recorded. Uncertain or missing evidence remains a visible draft limitation.</p>
+    {% endif %}
+  </header>
+
+  {% if evidence_upload_error %}
+  <div class="gainz-inline-error" role="alert" tabindex="-1" data-focus-on-load>{{ evidence_upload_error }}</div>
+  {% elif request.args.get('evidence_error') %}
+  <div class="gainz-inline-error" role="alert" tabindex="-1" data-focus-on-load>
+    {% if request.args.get('evidence_error') == 'payment_reference' %}Choose a payment file or enter a local reference.
+    {% elif request.args.get('evidence_error') == 'document_reference' %}Choose a document file or enter a local reference.
+    {% elif request.args.get('evidence_error') == 'filed_totals' %}Enter at least one confirmed filed total using valid numbers.
+    {% else %}Choose an answer before continuing.{% endif %}
+  </div>
+  {% elif request.args.get('saved_question') %}
+  <div class="gainz-inline-success" role="status">Answer saved locally. Continue with the next {{ selected_year }} question.</div>
+  {% elif saved_evidence %}
+  <div class="gainz-inline-success" role="status">Folder scan complete. Gainz added {{ saved_evidence }} matching evidence item{% if saved_evidence|string != '1' %}s{% endif %} by reference.</div>
+  {% endif %}
+
+  {% if selected_year_row %}
+  <details class="gainz-interview-details">
+    <summary>What Gainz currently knows about {{ selected_year }}</summary>
+    <div class="gainz-details-body">
+      <dl class="gainz-definition-list">
+        <div><dt>Calculated activity</dt><dd>{{ selected_year_row.calculated_totals }}</dd></div>
+        <div><dt>Evidence found</dt><dd>{{ selected_year_row.what_gainz_found }}</dd></div>
+        <div><dt>Current status</dt><dd>{{ selected_year_row.status }}</dd></div>
+        {% if selected_year_row.filing_facts %}
+        <div><dt>Federal filing</dt><dd>{{ 'Confirmed by reviewed evidence' if selected_year_row.filing_facts.federal_filing_confirmed else 'Transcript found; confirmation needed' if selected_year_row.filing_facts.federal_transcript_found else 'Not confirmed' }}</dd></div>
+        <div><dt>Full return / Form 8949 detail</dt><dd>{{ 'Full return present' if selected_year_row.filing_facts.full_return_present else 'Full return missing' }}; {{ 'Form 8949 present' if selected_year_row.filing_facts.form_8949_detail_present else 'Form 8949 detail missing' }}</dd></div>
+        <div><dt>Filed totals scope</dt><dd>{{ selected_year_row.filing_facts.filed_totals_scope }}</dd></div>
+        <div><dt>Next evidence needed</dt><dd>{{ selected_year_row.what_gainz_needs }}</dd></div>
+        {% endif %}
+      </dl>
+      {% for fact in selected_year_row.field_provenance %}<p>{{ fact.field_label }}: {{ fact.value }}. {{ fact.scope }}; {{ fact.source_locator }}. Recorded by {{ fact.reviewed_by }}. <a href="{{ url_for('tax_filing_review_blueprint.evidence_facts', evidence_id=fact.evidence_id, guided=1) }}">Review document facts</a></p>{% endfor %}
+    </div>
+  </details>
+  {% endif %}
+
+  {% if guided_question == 'filing' %}
+  <form class="gainz-question-panel" method="POST" action="{{ url_for('tax_filing_review_blueprint.save_guided_tax_question') }}">
+    <input type="hidden" name="guided" value="1"><input type="hidden" name="year" value="{{ selected_year }}"><input type="hidden" name="question" value="filing">
+    <fieldset class="gainz-choice-list"><legend class="sr-only">Federal return filing status</legend>
+      <label class="gainz-choice-option"><input type="radio" name="answer" value="filed" {% if guided_year_state.filing == 'filed' %}checked{% endif %} required><span><strong>Yes, a federal return was filed</strong><small>Gainz will next ask whether it included crypto activity.</small></span></label>
+      <label class="gainz-choice-option"><input type="radio" name="answer" value="not_filed" {% if guided_year_state.filing == 'not_filed' %}checked{% endif %}><span><strong>No return was filed</strong><small>Keep this as a filing gap for review.</small></span></label>
+      <label class="gainz-choice-option"><input type="radio" name="answer" value="unknown" {% if guided_year_state.filing == 'unknown' %}checked{% endif %}><span><strong>I do not know yet</strong><small>Record uncertainty without inventing filing facts.</small></span></label>
+    </fieldset>
+    <div class="gainz-sticky-actions"><a class="btn btn-link" href="{{ url_for('export_blueprint.review_queue', guided=1) }}">Back</a><button class="btn btn-primary" type="submit">Save and continue</button></div>
+  </form>
+
+  {% elif guided_question == 'crypto' %}
+  <form class="gainz-question-panel" method="POST" action="{{ url_for('tax_filing_review_blueprint.save_guided_tax_question') }}">
+    <input type="hidden" name="guided" value="1"><input type="hidden" name="year" value="{{ selected_year }}"><input type="hidden" name="question" value="crypto">
+    <fieldset class="gainz-choice-list"><legend class="sr-only">Crypto included on filed return</legend>
+      <label class="gainz-choice-option"><input type="radio" name="answer" value="included" {% if guided_year_state.crypto == 'included' %}checked{% endif %} required><span><strong>Yes, crypto activity was included</strong><small>Next, identify Form 8949, Schedule D, tax software, or a professional workpaper.</small></span></label>
+      <label class="gainz-choice-option"><input type="radio" name="answer" value="not_included" {% if guided_year_state.crypto == 'not_included' %}checked{% endif %}><span><strong>No crypto activity was included</strong><small>Gainz will keep calculated activity separate from the filed return.</small></span></label>
+      <label class="gainz-choice-option"><input type="radio" name="answer" value="unknown" {% if guided_year_state.crypto == 'unknown' %}checked{% endif %}><span><strong>I do not know yet</strong><small>Look for supporting documents without claiming filed totals.</small></span></label>
+    </fieldset>
+    <div class="gainz-sticky-actions"><a class="btn btn-link" href="{{ url_for('tax_filing_review_blueprint.index', guided=1, year=selected_year, question='filing') }}">Back</a><button class="btn btn-primary" type="submit">Save and continue</button></div>
+  </form>
+
+  {% elif guided_question == 'documents' and guided_scan_mode %}
+  <form class="gainz-question-panel" method="POST" action="{{ url_for('tax_filing_review_blueprint.scan_tax_evidence_folder') }}">
+    <input type="hidden" name="guided" value="1"><input type="hidden" name="question" value="documents"><input type="hidden" name="scan" value="1"><input type="hidden" name="scan_preset" value="crypto_tax_evidence"><input type="hidden" name="recursive" value="1"><input type="hidden" name="evidence_years" value="{{ selected_year }}"><input type="hidden" name="year" value="{{ selected_year }}">
+    <h2>Scan one local folder by reference</h2>
+    <p>The recommended crypto-tax preset is selected. Files are listed by local path and are not copied into a packet.</p>
+    <div class="form-group"><label for="guided_scan_location">Local folder</label><select id="guided_scan_location" name="scan_location" class="form-control">{% for location in scan_locations %}<option value="{{ location.value }}" {% if location.selected %}selected{% endif %}>{{ location.label }}: {{ location.path }}</option>{% endfor %}</select></div>
+    <details class="gainz-interview-details"><summary>Customize scan</summary><div class="gainz-details-body"><p>The guided scan uses year {{ selected_year }}, common crypto-tax file types, recursive folders, and the built-in privacy exclusions. Open Expert Tax Evidence for custom keywords or copy settings.</p></div></details>
+    <div class="gainz-sticky-actions"><a class="btn btn-link" href="{{ url_for('tax_filing_review_blueprint.index', guided=1, year=selected_year, question='documents') }}">Back</a><button class="btn btn-primary" type="submit">Scan this folder</button></div>
+  </form>
+
+  {% elif guided_question == 'documents' %}
+  <form class="gainz-question-panel" method="POST" action="{{ url_for('tax_filing_review_blueprint.save_guided_tax_question') }}" enctype="multipart/form-data" data-conditional-form>
+    <input type="hidden" name="guided" value="1"><input type="hidden" name="year" value="{{ selected_year }}"><input type="hidden" name="question" value="documents">
+    <fieldset class="gainz-choice-list"><legend class="sr-only">Tax document evidence path</legend>
+      <label class="gainz-choice-option"><input type="radio" name="answer" value="choose_file" required><span><strong>Choose a file</strong><small>Add one selected document to Gainz's local evidence folder.</small></span></label>
+      <label class="gainz-choice-option"><input type="radio" name="answer" value="reference_path"><span><strong>Reference a local path</strong><small>Keep the file where it is and record its path.</small></span></label>
+      <label class="gainz-choice-option"><input type="radio" name="answer" value="scan_folder"><span><strong>Scan a folder</strong><small>Use the recommended reference-only crypto evidence preset.</small></span></label>
+      <label class="gainz-choice-option"><input type="radio" name="answer" value="no_documents"><span><strong>I do not have these documents</strong><small>Keep the missing evidence visible in the year receipt.</small></span></label>
+      <label class="gainz-choice-option"><input type="radio" name="answer" value="unknown"><span><strong>I do not know yet</strong><small>Leave the document search open for research.</small></span></label>
+    </fieldset>
+    <div class="gainz-conditional-fields" data-show-for="choose_file" hidden><div class="form-group"><label for="guided_document_file">Tax document</label><input id="guided_document_file" name="evidence_file" type="file" class="form-control-file" accept="{{ evidence_upload_accept }}"></div><div class="form-group"><label for="guided_document_type_file">Document type</label><select id="guided_document_type_file" name="document_type" class="form-control"><option value="auto">Suggest from filename</option><option value="form_8949">Form 8949</option><option value="schedule_d">Schedule D</option><option value="filed_return">Filed return</option><option value="crypto_workbook">Crypto workbook or tax-software summary</option><option value="broker_form">Broker form</option><option value="other">Other supporting document</option></select></div><label class="gainz-copy-choice"><input type="checkbox" name="copy_to_packet" value="1"> Copy this selected file into the packet instead of reference-only</label></div>
+    <div class="gainz-conditional-fields" data-show-for="reference_path" hidden><div class="form-group"><label for="guided_document_reference">Local file path or clear reference</label><input id="guided_document_reference" name="evidence_reference" type="text" class="form-control" placeholder="Example: C:\Taxes\2019 Form 8949.pdf"></div><div class="form-group"><label for="guided_document_type_path">Document type</label><select id="guided_document_type_path" name="document_type" class="form-control"><option value="form_8949">Form 8949</option><option value="schedule_d">Schedule D</option><option value="filed_return">Filed return</option><option value="crypto_workbook">Crypto workbook or tax-software summary</option><option value="broker_form">Broker form</option><option value="other">Other supporting document</option></select></div></div>
+    <div class="gainz-sticky-actions"><a class="btn btn-link" href="{{ url_for('tax_filing_review_blueprint.index', guided=1, year=selected_year, question='crypto') }}">Back</a><button class="btn btn-primary" type="submit">Save and continue</button></div>
+  </form>
+
+  {% elif guided_question == 'totals' %}
+  <form class="gainz-question-panel" method="POST" action="{{ url_for('tax_filing_review_blueprint.save_guided_tax_question') }}" data-conditional-form>
+    <input type="hidden" name="guided" value="1"><input type="hidden" name="year" value="{{ selected_year }}"><input type="hidden" name="question" value="totals">
+    <fieldset class="gainz-choice-list"><legend class="sr-only">Filed totals availability</legend>
+      <label class="gainz-choice-option"><input type="radio" name="answer" value="enter_totals" {% if guided_year_state.totals == 'enter_totals' %}checked{% endif %} required><span><strong>Yes, enter confirmed filed totals</strong><small>Use the values exactly as shown in the filing evidence.</small></span></label>
+      <label class="gainz-choice-option"><input type="radio" name="answer" value="not_confirmed" {% if guided_year_state.totals == 'not_confirmed' %}checked{% endif %}><span><strong>I found documents, but totals are not confirmed</strong><small>Useful evidence does not become filed totals automatically.</small></span></label>
+      <label class="gainz-choice-option"><input type="radio" name="answer" value="unknown" {% if guided_year_state.totals == 'unknown' %}checked{% endif %}><span><strong>I do not know yet</strong><small>Keep filed totals as an explicit research item.</small></span></label>
+    </fieldset>
+    <div class="gainz-conditional-fields gainz-inline-form-grid" data-show-for="enter_totals" hidden>
+      <div class="form-group"><label for="guided_reported_proceeds">Filed proceeds</label><input id="guided_reported_proceeds" name="reported_proceeds" type="number" step="0.01" class="form-control" value="{{ guided_year_state.get('reported_proceeds') if guided_year_state.get('reported_proceeds') is not none else selected_tax_year_record.get('reported_proceeds', '') }}"></div>
+      <div class="form-group"><label for="guided_reported_basis">Filed cost basis</label><input id="guided_reported_basis" name="reported_cost_basis" type="number" step="0.01" class="form-control" value="{{ guided_year_state.get('reported_cost_basis') if guided_year_state.get('reported_cost_basis') is not none else selected_tax_year_record.get('reported_cost_basis', '') }}"></div>
+      <div class="form-group"><label for="guided_reported_gain">Filed gain or loss</label><input id="guided_reported_gain" name="reported_gain_loss" type="number" step="0.01" class="form-control" value="{{ guided_year_state.get('reported_gain_loss') if guided_year_state.get('reported_gain_loss') is not none else selected_tax_year_record.get('reported_gain_loss', '') }}"></div>
+    </div>
+    <div class="gainz-sticky-actions"><a class="btn btn-link" href="{{ url_for('tax_filing_review_blueprint.index', guided=1, year=selected_year, question='documents') }}">Back</a><button class="btn btn-primary" type="submit">Save and continue</button></div>
+  </form>
+
+  {% elif guided_question == 'payment' %}
+  <form class="gainz-question-panel" method="POST" action="{{ url_for('tax_filing_review_blueprint.save_guided_tax_question') }}" enctype="multipart/form-data" data-conditional-form>
+    <input type="hidden" name="guided" value="1"><input type="hidden" name="year" value="{{ selected_year }}"><input type="hidden" name="question" value="payment">
+    <fieldset class="gainz-choice-list"><legend class="sr-only">Payment evidence answer</legend>
+      <label class="gainz-choice-option"><input type="radio" name="answer" value="have_payment_evidence" {% if guided_year_state.payment == 'have_payment_evidence' %}checked{% endif %} required><span><strong>Yes, I have payment or refund evidence</strong><small>Reference or choose the receipt, transcript, or confirmation.</small></span></label>
+      <label class="gainz-choice-option"><input type="radio" name="answer" value="no_separate_payment" {% if guided_year_state.payment == 'no_separate_payment' %}checked{% endif %}><span><strong>No separate payment evidence applies</strong><small>This does not mean Gainz assigns $0 of tax to crypto.</small></span></label>
+      <label class="gainz-choice-option"><input type="radio" name="answer" value="unknown" {% if guided_year_state.payment == 'unknown' %}checked{% endif %}><span><strong>I do not know yet</strong><small>Keep the payment question visible for research or professional review.</small></span></label>
+    </fieldset>
+    <div class="gainz-conditional-fields" data-show-for="have_payment_evidence" hidden><div class="form-group"><label for="guided_payment_file">Choose payment evidence</label><input id="guided_payment_file" name="payment_file" type="file" class="form-control-file" accept="{{ evidence_upload_accept }}"></div><div class="form-group"><label for="guided_payment_reference">Or enter a local reference</label><input id="guided_payment_reference" name="payment_reference" type="text" class="form-control" placeholder="Example: 2023 IRS payment confirmation"></div><label class="gainz-copy-choice"><input type="checkbox" name="copy_to_packet" value="1"> Copy this selected file into the packet instead of reference-only</label></div>
+    <div class="gainz-sticky-actions"><a class="btn btn-link" href="{{ url_for('tax_filing_review_blueprint.index', guided=1, year=selected_year, question=('totals' if guided_year_state.filing == 'filed' and guided_year_state.crypto != 'not_included' else ('crypto' if guided_year_state.filing == 'filed' else 'filing')) ) }}">Back</a><button class="btn btn-primary" type="submit">Save and continue</button></div>
+  </form>
+
+  {% else %}
+  <div class="gainz-question-panel">
+    <dl class="gainz-year-receipt"><div><dt>Federal return</dt><dd>{{ (guided_year_state.filing or 'Unknown')|replace('_', ' ')|title }}</dd></div><div><dt>Crypto included</dt><dd>{{ (guided_year_state.crypto or 'Not asked')|replace('_', ' ')|title }}</dd></div><div><dt>Documents</dt><dd>{{ (guided_year_state.documents or 'Not identified')|replace('_', ' ')|title }}</dd></div><div><dt>Filed totals</dt><dd>{{ (guided_year_state.totals or 'Not entered')|replace('_', ' ')|title }}</dd></div><div><dt>Payment evidence</dt><dd>{{ (guided_year_state.payment or 'Unknown')|replace('_', ' ')|title }}</dd></div></dl>
+    <form method="POST" action="{{ url_for('tax_filing_review_blueprint.save_guided_tax_question') }}"><input type="hidden" name="guided" value="1"><input type="hidden" name="year" value="{{ selected_year }}"><input type="hidden" name="question" value="receipt"><input type="hidden" name="answer" value="complete"><div class="gainz-sticky-actions"><a class="btn btn-link" href="{{ url_for('tax_filing_review_blueprint.index', guided=1, year=selected_year, question='payment') }}">Back</a><button class="btn btn-primary" type="submit">Confirm year and continue</button></div></form>
+  </div>
+  {% endif %}
+
+  {% if selected_year_evidence %}<details class="gainz-interview-details"><summary>View {{ selected_year_evidence|length }} evidence item{% if selected_year_evidence|length != 1 %}s{% endif %} already found for {{ selected_year }}</summary><div class="gainz-details-body gainz-evidence-list">{% for evidence in selected_year_evidence %}<article><strong>{{ evidence.evidence_type_label }}</strong><span>{{ evidence.display_name }}</span><small>{% if evidence.copy_to_packet %}Copied to packet{% else %}Reference only{% endif %}</small><a href="{{ url_for('tax_filing_review_blueprint.evidence_facts', evidence_id=evidence.evidence_id, guided=1, return_to=request.full_path) }}">Review this document's facts and tax years</a></article>{% endfor %}</div></details>{% endif %}
+  <p class="gainz-expert-link"><a href="{{ url_for('tax_filing_review_blueprint.index', expert=1) }}">Open Expert Tax Evidence tools</a></p>
+  {% else %}
+  <header class="gainz-interview-heading"><p class="gainz-question-count">Stage 4: Tax Evidence</p><h1 id="tax-evidence-question">Tax evidence review is complete</h1><p>Each relevant year has a saved receipt. Missing or uncertain evidence remains visible as a draft limitation.</p></header>
+  <div class="gainz-question-panel"><div class="gainz-sticky-actions"><a class="btn btn-link" href="{{ url_for('export_blueprint.review_queue', guided=1) }}">Back</a><a class="btn btn-primary" href="{{ url_for('results_blueprint.index', guided=1) }}">Continue to Results</a></div></div>
+  {% endif %}
+</section>
+{% endblock %}

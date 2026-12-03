@@ -124,6 +124,11 @@ def _overlap_message(left, right, matching_count, overlap_ratio, same_family, fu
 
 
 def detect_source_overlaps(transactions):
+    from app.services.source_controls_service import duplicate_candidates
+    pair_reviews = defaultdict(list)
+    for candidate in duplicate_candidates(transactions, include_reviewed=True):
+        key = tuple(sorted([candidate['left']['source_path'], candidate['right']['source_path']]))
+        pair_reviews[key].append(candidate)
     groups = _source_groups(transactions)
     stats = [
         _source_stats(source, rows)
@@ -140,6 +145,10 @@ def detect_source_overlaps(transactions):
         same_family = bool(left["family"] and left["family"] == right["family"])
         date_overlap = _date_ranges_overlap(left, right)
         full_history_pair = same_family and bool(left["years"]) != bool(right["years"]) and date_overlap
+        reviewed_candidates = pair_reviews.get(tuple(sorted([left['source'], right['source']])), [])
+        if (matching_count and len(reviewed_candidates) >= matching_count and reviewed_candidates
+                and all(row['review'].get('decision') == 'resolved' for row in reviewed_candidates)):
+            continue
 
         if not (
             overlap_ratio >= 0.35

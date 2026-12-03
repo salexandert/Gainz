@@ -7,11 +7,11 @@
       <link rel="icon" type="image/png" href="{{ url_for('static', filename='/assets/img/gainz_logo.jpg') }}">
       <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1" />
       <meta content='width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0, shrink-to-fit=no' name='viewport' />
-      
+
       {% endblock meta %}
 
       <title>Gainz App! | {% block title %}{% endblock %}</title>
-      
+
 
       {% block stylesheets %}
 
@@ -19,31 +19,59 @@
         <link href="{{ url_for('static', filename='assets/css/Montserrat.css') }}" rel="stylesheet" />
         <link href="{{ url_for('static', filename='assets/css/font-awesome.min.css') }}" rel="stylesheet">
         <!-- <link href="https://maxcdn.bootstrapcdn.com/font-awesome/latest/css/font-awesome.min.css" rel="stylesheet"> -->
-        
+
 
         <!-- Bootstrap -->
         <link href="{{ url_for('static', filename='assets/css/bootstrap.min.css') }}" rel="stylesheet" />
 
         <!-- paper dashboard -->
         <link href="{{ url_for('static', filename='assets/css/paper-dashboard.css') }}" rel="stylesheet" />
-      
+
         <!-- datatables -->
         <link  type="text/css" href="{{ url_for('static', filename='assets/css/select.dataTables.min.css') }}" rel="stylesheet"/>
 
         <!-- Custom CSS -->
         <link href="{{ url_for('static', filename='assets/css/custom.css') }}" rel="stylesheet">
-      
+
         {% endblock stylesheets %}
 
 
     {% endblock head %}
- 
+
   </head>
 
-  <body class="">
+  <body class="{% if guided_shell %}gainz-guided-body{% endif %}">
     {% block body %}
+      {% set page_content %}
+      {% if calculation_disclosure %}
+      <details class="gainz-interview-details" aria-label="Calculation scope"><summary>Calculation scope: {{ calculation_disclosure.status }}</summary><div class="gainz-details-body">
+        <p>{{ calculation_disclosure.source_issue_count }} source issues. {{ calculation_disclosure.sale_transaction_count }} sale transactions; {{ calculation_disclosure.sales_missing_basis_count }} lack complete acquisition support. These are transaction counts, not asset or lot-link counts.</p>
+        {% for asset, quantity in calculation_disclosure.excluded_quantities.items() %}<p>{{ asset }}: {{ quantity }} units excluded for missing acquisition support.</p>{% endfor %}
+      </div></details>
+      {% endif %}
+      {% block content %}{% endblock content %}{% endset %}
+      {% if guided_shell %}
+      <div class="gainz-guided-app">
+        <header class="gainz-guided-header">
+          <a class="gainz-guided-brand" href="{{ url_for('home_blueprint.index') }}" aria-label="Gainz guided reconciliation home">
+            <img src="{{ url_for('static', filename='assets/img/gainz_logo.jpg') }}" alt="">
+            <span>Gainz</span>
+          </a>
+          <div class="gainz-guided-header-actions">
+            <span class="gainz-local-status"><i class="fa fa-lock" aria-hidden="true"></i> {{ guided_interview.saved_label }}</span>
+            <a href="{{ guided_interview.help_url }}">Privacy</a>
+            <a href="https://cryptogainz.store/start-here/#get-help" target="_blank" rel="noopener noreferrer">Get help</a>
+            <a href="{{ guided_interview.exit_url }}">Exit guided mode</a>
+          </div>
+        </header>
+        {% include "site_template/guided_progress.html" %}
+        <main id="main-content" class="gainz-guided-main" tabindex="-1">
+          {{ page_content }}
+        </main>
+      </div>
+      {% else %}
       <div class="wrapper ">
-        
+
           {% block sidebar %}
           <div class="sidebar" data-color="white" data-active-color="danger">
               {% include "site_template/sidebar.html" %}
@@ -52,16 +80,14 @@
 
           <div class="main-panel">
             {% block top_navigation %}
-              
+
                 {% include "site_template/top_navigation.html" %}
-            
+
             {% endblock top_navigation %}
 
             <!-- Page Content -->
             <div class="content">
-              {% block content %}
-              
-              {% endblock content %}
+              {{ page_content }}
             </div>
 
             {% block footer %}
@@ -71,6 +97,7 @@
             {% endblock footer %}
           </div>
       </div>
+      {% endif %}
 
       {% block javascripts %}
 
@@ -109,8 +136,8 @@
         <!--  Notifications Plugin    -->
         <script src="{{ url_for('static', filename='assets/js/plugins/bootstrap-notify.js') }}"></script>
         <!-- Control Center for Now Ui Dashboard: parallax effects, scripts for the example pages etc -->
-        <script src="{{ url_for('static', filename='assets/js/paper-dashboard.min.js') }}" type="text/javascript"></script>
-               
+        <script src="{{ url_for('static', filename='assets/js/paper-dashboard.js') }}" type="text/javascript"></script>
+
 
         <!-- DataTables selection extension -->
         <script src="{{ url_for('static', filename='assets/js/plugins/dataTables.select.min.js') }}"></script>
@@ -121,7 +148,7 @@
 
         <!-- customer JS -->
         <script src="{{ url_for('static', filename='assets/js/custom.js') }}"></script>
-      
+
       {% endblock %}
 
     {% endblock body %}

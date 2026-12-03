@@ -1,6 +1,8 @@
 import copy
 import json
 import os
+import shutil
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -9,6 +11,7 @@ from werkzeug.utils import secure_filename
 from app.services.import_warning_service import clear_import_warnings_for_source
 from date_parsing import parse_gainz_datetime
 from parsers import (
+    _file_sha256,
     analyze_csv_import,
     import_transactions,
     normalize_asset_symbol,
@@ -16,6 +19,10 @@ from parsers import (
     standardize_transaction_type,
 )
 from runtime_paths import resource_dir
+
+
+class SourceFilenameConflict(ValueError):
+    pass
 
 
 class ImportService:
@@ -39,7 +46,6 @@ class ImportService:
         os.makedirs(self.upload_folder, exist_ok=True)
         file_path = os.path.join(self.upload_folder, filename)
 
-        file_storage.save(file_path)
         if not filename.lower().endswith(".csv"):
             warning = "Gainz currently imports CSV files. Export or save this file as CSV and try again."
             clear_import_warnings_for_source(transactions, filename)
@@ -57,6 +63,7 @@ class ImportService:
                 "warnings": [warning],
             }
 
+        self._retain_source(file_storage, file_path)
         analysis = self.analyze_import_file(file_path)
         if analysis.get("detected_format") in {"coinbase_raw", "ledger_live"}:
             return self._native_preview_required_result(file_path, analysis)
@@ -93,6 +100,23 @@ class ImportService:
             "data_start_row_used": analysis["data_start_row"],
             "import_preview": analysis.get("import_preview", {}),
         }
+
+    def _retain_source(self, upload, file_path):
+        # Install only complete files without replacing evidence used by earlier revisions.
+        with tempfile.TemporaryDirectory(dir=self.upload_folder, prefix=".gainz-upload-") as staging:
+            incoming = Path(staging) / "incoming"
+            upload.save(str(incoming))
+            try:
+                if os.name == "nt":
+                    os.rename(incoming, file_path)  # Windows rename refuses an existing destination.
+                else:
+                    os.link(incoming, file_path)
+            except FileExistsError:
+                if _file_sha256(incoming) != _file_sha256(file_path):
+                    raise SourceFilenameConflict(
+                        "Gainz already has a different CSV with this name. Nothing was imported or replaced. "
+                        "Give the new CSV a different filename, then review any overlapping rows before continuing."
+                    ) from None
 
     def import_mapped_file(self, file_path, transactions, header_row, column_mapping, data_start_row=None):
         analysis = self.analyze_import_file(
@@ -145,8 +169,6 @@ class ImportService:
         try:
             if not source_path.is_file():
                 raise ValueError("The reviewed source file is no longer available. Upload it again.")
-            from parsers import _file_sha256
-
             if _file_sha256(source_path) != payload.get("source_sha256"):
                 raise ValueError("The source CSV changed after preview. Upload and review it again.")
             return self._transactional_import(
@@ -219,6 +241,15 @@ class ImportService:
 
         for demo_file in demo_files:
             source = demo_root / demo_file
+            # Bundled resources disappear when the packaged process exits.
+            retained_root = Path(self.upload_folder) / "demo_data"
+            retained_root.mkdir(parents=True, exist_ok=True)
+            retained_source = retained_root / demo_file
+            if retained_source.exists() and retained_source.read_bytes() != source.read_bytes():
+                retained_source = retained_root / f"{uuid.uuid4().hex}_{demo_file}"
+            if not retained_source.exists():
+                shutil.copy2(source, retained_source)
+            source = retained_source
             import_result = self._transactional_import(str(source), transactions)
             imported_count = import_result.get("imported_count", 0)
             skipped_count = import_result.get("skipped_count", 0)
@@ -369,14 +400,26 @@ class ImportService:
             transactions.last_import_result = result
             return result
 
-        for attribute in (
-            "transactions",
-            "import_warnings",
-            "import_warning_reviews",
-            "import_receipts",
-            "last_import_result",
-        ):
-            setattr(transactions, attribute, getattr(staged, attribute))
+        retry_receipts = staged_result.get("import_receipts") or []
+        prior_receipts = [
+            row for row in getattr(transactions, "import_receipts", []) or []
+            if Path(row.get("source") or "") == Path(file_path)
+        ]
+        def source_settings(rows):
+            return {
+                (row.get("source_sha256"), str(row.get("header_row")), str(row.get("data_start_row")),
+                 row.get("column_mapping_json"))
+                for row in rows
+            }
+
+        # A retry receipt describes this attempt, not the original import or its review decisions.
+        unchanged_retry = (not imported_count and duplicate_rows and not fatal_rows
+                           and retry_receipts and retry_receipts[0].get("source_sha256")
+                           and source_settings(prior_receipts) == source_settings(retry_receipts))
+        if not unchanged_retry:
+            for attribute in ("transactions", "import_warnings", "import_warning_reviews", "import_receipts"):
+                setattr(transactions, attribute, getattr(staged, attribute))
+        transactions.last_import_result = staged_result
 
         if imported_count:
             transactions.save(description=f"Imported from {os.path.basename(str(file_path))}")

@@ -197,8 +197,41 @@ def holdings_accounting():
     if holdings_mode not in ("declare", "reconcile"):
         holdings_mode = "declare" if guided_mode else "full"
 
+    if guided_mode and holdings_mode == "reconcile":
+        return redirect(url_for("export_blueprint.review_queue", guided=1))
+
     stats_table_data = get_stats_table_data(transactions)
     tracked_assets = _all_crypto_assets(transactions)
+    existing_holdings = [
+        {
+            "asset": asset,
+            "quantity": transactions.get_holdings(asset),
+        }
+        for asset in tracked_assets
+        if transactions.get_holdings(asset) is not None
+    ]
+    saved_declared_holdings = [
+        row for row in existing_holdings if float(row["quantity"] or 0) > 0
+    ]
+    declared_holdings = [
+        {
+            "asset": row["asset"],
+            "quantity": format_quantity(row["quantity"]),
+        }
+        for row in saved_declared_holdings
+    ]
+    if not declared_holdings:
+        declared_holdings = [
+            {
+                "asset": existing_holdings[0]["asset"],
+                "quantity": format_quantity(existing_holdings[0]["quantity"]),
+            }
+            if existing_holdings
+            else {
+                "asset": tracked_assets[0] if len(tracked_assets) == 1 else "",
+                "quantity": "",
+            }
+        ]
 
     return render_template(
         'holdings_accounting.html',
@@ -207,6 +240,12 @@ def holdings_accounting():
         guided_mode=guided_mode,
         holdings_mode=holdings_mode,
         default_holdings_asset=tracked_assets[0] if len(tracked_assets) == 1 else "",
+        declared_holdings=declared_holdings,
+        saved_declared_holdings=saved_declared_holdings,
+        existing_holdings=existing_holdings,
+        review_scope=next((row for row in reversed(getattr(transactions, 'tax_evidence_records', []) or [])
+                           if row.get('evidence_type') == 'review_scope'), None),
+        balance_context=get_review_balance_context(transactions),
     )
 
 
@@ -319,6 +358,40 @@ def bulk_holdings():
             zeroed_assets,
         )
     )
+
+
+@blueprint.route('/review_scope', methods=['POST'])
+@login_required
+def review_scope():
+    from datetime import date
+    transactions = current_app.config['transactions']
+    try:
+        year = int(request.form.get('target_year'))
+        if not 2009 <= year <= date.today().year:
+            raise ValueError
+        cutoff_text = request.form.get('balance_cutoff', '').strip()
+        unknown = request.form.get('unknown_balance') == '1'
+        cutoff = date.fromisoformat(cutoff_text).isoformat() if cutoff_text else None
+        if not cutoff and not unknown:
+            raise ValueError
+    except (ValueError, TypeError):
+        return redirect(url_for('holdings_accounting_blueprint.holdings_accounting', guided=1, scope_error=1))
+    transactions.set_tax_evidence_record(
+        year=year, evidence_type='review_scope', evidence_label='Review year and balance cutoff',
+        notes=json.dumps({'target_year': year, 'balance_cutoff': cutoff, 'balance_unverified': unknown}),
+    )
+    if unknown:
+        for asset in _all_crypto_assets(transactions):
+            previous = transactions.get_basis_review_note(asset) or {}
+            retrieval_note = 'Dated balance evidence needed; no new holdings or zero balance has been declared.'
+            note = str(previous.get('note') or '')
+            if retrieval_note not in note:
+                note = (note + ' ' + retrieval_note).strip()
+            transactions.set_basis_review_note(asset, status=previous.get('status') or 'needs_research', note=note)
+        session['gainz_research_mode'] = True
+    transactions.save(description='Recorded review year, balance cutoff, and unresolved balance retrieval task')
+    return redirect(url_for('tax_filing_review_blueprint.index', guided=1) if unknown else url_for(
+        'holdings_accounting_blueprint.holdings_accounting', guided=1, mode='declare'))
 
 
 @blueprint.route('/difference_breakdown', methods=['POST'])

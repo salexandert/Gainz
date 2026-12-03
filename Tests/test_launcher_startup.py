@@ -115,7 +115,8 @@ class LauncherStartupTests(unittest.TestCase):
             mei_path.mkdir()
             exe_path.write_text("", encoding="utf-8")
 
-            with patch.dict(os.environ, {}, clear=True):
+            environment = {key: value for key, value in os.environ.items() if key != 'GAINZ_DATA_DIR'}
+            with patch('runtime_paths.os.environ', environment):
                 with patch.object(sys, "frozen", True, create=True):
                     with patch.object(sys, "executable", str(exe_path)):
                         with patch.object(sys, "_MEIPASS", str(mei_path), create=True):
@@ -155,7 +156,7 @@ class LauncherStartupTests(unittest.TestCase):
             sock.listen(1)
             occupied_port = sock.getsockname()[1]
 
-            with patch.dict("os.environ", {"GAINZ_PORT": str(occupied_port)}):
+            with patch('launcher.os.environ', {**os.environ, 'GAINZ_PORT': str(occupied_port)}):
                 with self.assertRaises(RuntimeError):
                     find_available_port()
 

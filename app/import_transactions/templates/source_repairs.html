@@ -1,0 +1,31 @@
+{% extends 'base_site.html' %}
+{% block content %}
+<section class="card"><div class="card-body">
+  <h1>Check earlier imports</h1>
+  <p>Compare the original event with its earlier interpretation. Each correction restores the original quantity, fees, and source ID, then rebuilds FIFO allocations in a new revision. Previous revisions remain available.</p>
+  {% if error %}<p class="alert alert-danger" role="alert">{{ error }}</p>{% endif %}
+  {% if changed_sources %}<p class="alert alert-warning" role="status">Correction unavailable for {{ changed_sources|join(', ') }}: the CSV no longer matches its saved import receipt. Locate the original file. No rows from the changed file will be restored.</p>{% endif %}
+  {% if receipt %}<div class="alert alert-success" role="status">
+    Saved revision {{ receipt.revision }}: source row {{ receipt.source_row }}, {{ receipt.quantity }} {{ receipt.asset }}, {{ receipt.previous_type }} → {{ receipt.corrected_type }}.
+    Gross {{ receipt.gross_usd }}, fees {{ receipt.fee_usd }}, net {{ receipt.net_usd }} USD.
+    {{ receipt.recalculation.message }}
+  </div>{% endif %}
+  {% if candidates %}<p>{{ candidates|length }} source correction{{ 's' if candidates|length != 1 else '' }} to review. Check this event first; after saving, the next candidate appears.</p>{% endif %}
+  {% for candidate in candidates[:1] %}
+  <article class="guided-review-panel">
+    <h2>{{ candidate.source_name }}: row {{ candidate.source_row }}</h2>
+    <p>{{ candidate.reason }}</p>
+    <p>{{ candidate.quantity }} {{ candidate.asset }}: {{ candidate.previous_type }} → {{ candidate.corrected_type }}.
+      Gross {{ candidate.gross_usd }}, fee {{ candidate.fee_usd }}, net {{ candidate.net_usd }} USD.</p>
+    <p>Source transaction ID: {{ candidate.identity }}</p>
+    <form method="post" data-save-once>
+      {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+      <input type="hidden" name="guided" value="{{ '1' if guided else '0' }}">
+      <input type="hidden" name="repair_id" value="{{ candidate.repair_id }}">
+      <button class="btn btn-primary" type="submit">Apply this source correction and rebuild FIFO</button>
+    </form>
+  </article>
+  {% else %}<p>No automatic correction candidates remain. Recorded professional treatments are protected; review or reverse them from their original receipt before correcting their source.</p>{% endfor %}
+  <a class="btn btn-outline-primary" href="{{ url_for('import_transactions_blueprint.import_wizard', guided=1 if guided else 0) }}#source-review">Return to source review</a>
+</div></section>
+{% endblock %}

@@ -1,6 +1,8 @@
 from . import blueprint
 from flask import current_app, render_template, request, url_for
 from flask_login import login_required
+
+from app.services.holdings_performance_service import get_holdings_performance_summary
 from utils import (
     get_audit_readiness_summary,
     get_multi_asset_holdings_reconciliation_table_data,
@@ -352,6 +354,7 @@ def index():
         'home.html',
         home_progress=home_progress,
         audit_readiness=audit_readiness,
+        holdings_performance=get_holdings_performance_summary(transactions),
         stage_context=_stage_context(
             home_progress,
             audit_readiness,

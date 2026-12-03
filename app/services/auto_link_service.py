@@ -36,7 +36,10 @@ class AutoLinkService:
         for transaction in getattr(transactions, "transactions", []) or []:
             kept_links = []
             for link in getattr(transaction, "links", []) or []:
-                if self._link_matches_scope(link, asset=asset, year=year):
+                directed = bool(getattr(link, 'resolution_item_id', '')) or str(
+                    getattr(getattr(link, 'buy', None), 'source', '')
+                ).startswith('Gainz professional basis adjustment')
+                if not directed and self._link_matches_scope(link, asset=asset, year=year):
                     removed_links.add(link)
                 else:
                     kept_links.append(link)
@@ -113,7 +116,11 @@ class AutoLinkService:
         if algo not in self.DESCRIPTIONS:
             raise ValueError(f"Unsupported auto-link algorithm: {algo}")
 
+        import time
+        import json
+        started = time.monotonic()
         year = self.selected_year(year)
+        original_link_count = len(transactions.links)
         removed_links = self.clear_basis_links(
             transactions,
             year=year,
@@ -127,7 +134,16 @@ class AutoLinkService:
 
         links_created = len(transactions.links) - before_link_count
 
-        if links_created > 0 or removed_links > 0:
+        if rebuild:
+            receipts = list(getattr(transactions, 'import_receipts', []) or [])
+            receipts.append({'source': 'Gainz basis linking', 'outcome': 'Recalculated',
+                             'reason': 'Full allocation rebuild', 'affects_calculations': True,
+                             'repair_receipt': json.dumps({'algorithm': algo, 'year': year or 'All Time',
+                                                          'links_before': original_link_count,
+                                                          'links_removed': removed_links,
+                                                          'links_after': len(transactions.links)})})
+            transactions.import_receipts = receipts
+        if links_created > 0 or removed_links > 0 or rebuild:
             transactions.save(
                 description=save_description or f"{self.DESCRIPTIONS[algo]} across all assets"
             )
@@ -166,6 +182,12 @@ class AutoLinkService:
             "failures": failures,
             "algo": algo,
             "year": year,
+            "scope": 'All Time' if year is None else str(year),
+            "full_rebuild": bool(rebuild),
+            "links_before": original_link_count,
+            "links_after": len(transactions.links),
+            "revision": getattr(transactions, 'revision_num', None),
+            "elapsed_seconds": round(time.monotonic() - started, 3),
         }
 
     def ensure_default_fifo_links(self, transactions, reason="data update", year=None):

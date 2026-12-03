@@ -24,7 +24,7 @@ Gainz reads Bitcoin activity into transaction types:
 - `send`: BTC moved out of the visible Cash App history.
 - `receive`: BTC moved into the visible Cash App history.
 
-Sells need basis links before generated reports are review-ready. Sends and receives are transfer evidence, not tax conclusions by themselves.
+Sells need basis links before generated reports are review-ready. Sends and receives are transfer evidence, not tax conclusions by themselves. For a Cash App withdrawal, Gainz looks for a nearby same-quantity BTC receive in other imported records. If it cannot find one, the withdrawal remains a destination/value question: identify the receiving wallet, document what you received if BTC left your ownership, or preserve it as an unresolved research item. Gainz does not automatically turn an unmatched withdrawal into a sale.
 
 ## Recommended Workflow
 

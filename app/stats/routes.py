@@ -39,8 +39,9 @@ def _stats_reconciliation_status(stats_table_data):
         "is_reconciled": len(assets_needing_links) == 0,
         "assets_needing_links": assets_needing_links,
         "message": (
-            "Not reconciled yet: sells exist without complete basis links. "
-            "Run Auto Link, load a reviewed save, or inspect basis links before using generated reports."
+            "Some sales still do not have enough earlier acquisition basis. "
+            "Gainz recalculates FIFO automatically after imports and edits; review the affected assets "
+            "or add missing source records before relying on generated reports."
             if assets_needing_links else ""
         )
     }
@@ -97,14 +98,68 @@ def _holdings_reconciliation_rows(raw_holdings_rows, stats_table_data, transacti
             else:
                 row[6] = "Unlinked sales"
                 row[7] = (
-                    "Gainz uses FIFO automatically when it can. Recalculate FIFO basis "
-                    "if records changed, or review basis links before using this asset "
-                    "in generated reports."
+                    "Gainz already applied FIFO where supported. Earlier acquisition records are still "
+                    "missing, so review this asset before relying on generated reports."
                 )
 
         table_rows.append(row)
 
     return table_rows
+
+
+def _stats_next_action(
+    stats_table_data,
+    assets_needing_holdings,
+    assets_with_mismatches,
+    import_warning_count,
+    unlinked_sales,
+):
+    if not stats_table_data:
+        return {
+            "title": "Import source transactions",
+            "detail": "Gainz needs transaction records before it can review holdings, basis, or results.",
+            "label": "Open Import",
+            "url": "/import_transactions/?guided=1",
+        }
+
+    if import_warning_count:
+        return {
+            "title": f"Review {import_warning_count} import warning{'s' if import_warning_count != 1 else ''}",
+            "detail": "Resolve or intentionally defer source-row questions before relying on calculated results.",
+            "label": "Review Import Warnings",
+            "url": "/import_transactions/?guided=1#import_warning_workflow",
+        }
+
+    if assets_needing_holdings:
+        return {
+            "title": f"Declare holdings for {assets_needing_holdings} asset{'s' if assets_needing_holdings != 1 else ''}",
+            "detail": "Current quantities let Gainz compare imported activity with what you actually own now.",
+            "label": "Declare Holdings",
+            "url": "/holdings_accounting/?guided=1&mode=declare",
+        }
+
+    if unlinked_sales:
+        return {
+            "title": f"Resolve missing basis for {unlinked_sales} asset{'s' if unlinked_sales != 1 else ''}",
+            "detail": "These assets have sales that FIFO cannot fully support with earlier acquisition records.",
+            "label": "Review Reconciliation Gaps",
+            "url": "/holdings_accounting/?guided=1&mode=reconcile",
+        }
+
+    if assets_with_mismatches:
+        return {
+            "title": f"Explain {assets_with_mismatches} holdings difference{'s' if assets_with_mismatches != 1 else ''}",
+            "detail": "Review transfers, disposals, losses, or missing files that could explain each difference.",
+            "label": "Review Reconciliation Gaps",
+            "url": "/holdings_accounting/?guided=1&mode=reconcile",
+        }
+
+    return {
+        "title": "Review calculated results",
+        "detail": "The portfolio review checks are complete. Inspect results before preparing an export packet.",
+        "label": "Open Results",
+        "url": "/results/?guided=1",
+    }
 
 
 def _stats_summary(stats_table_data, raw_holdings_rows, import_warnings, unresolved_warning_count=None):
@@ -122,14 +177,28 @@ def _stats_summary(stats_table_data, raw_holdings_rows, import_warnings, unresol
         and unlinked_sales == 0
         and import_warning_count == 0
     )
+    verified_assets = sum(
+        1 for row in raw_holdings_rows
+        if len(row) > 6 and row[6] in ("Verified", "Matched")
+    )
+    next_action = _stats_next_action(
+        stats_table_data,
+        assets_needing_holdings,
+        assets_with_mismatches,
+        import_warning_count,
+        unlinked_sales,
+    )
 
     return {
         "reconciliation": "Ready" if is_ready else "Not ready",
         "reconciliation_class": "status-verified" if is_ready else "status-needs-review",
+        "asset_count": len(stats_table_data),
+        "verified_assets": verified_assets,
         "assets_needing_holdings": assets_needing_holdings,
         "assets_with_mismatches": assets_with_mismatches,
         "import_warnings": import_warning_count,
         "unlinked_sales": unlinked_sales,
+        "next_action": next_action,
     }
 
 
@@ -380,7 +449,8 @@ def selected_asset():
     data_dict['reconciliation_status'] = {
         "is_reconciled": not (asset_stats.get('has_sells_without_links') or asset_stats.get('has_unlinked_sells')),
         "message": (
-            f"Not reconciled yet: {asset} has sells without complete basis links. Review links before using generated reports."
+            f"{asset} sales still need earlier acquisition basis. Gainz already applied FIFO where supported; "
+            "add missing records or document a supported review decision before relying on generated reports."
             if asset_stats.get('has_sells_without_links') or asset_stats.get('has_unlinked_sells')
             else ""
         )

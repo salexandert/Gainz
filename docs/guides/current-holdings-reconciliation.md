@@ -59,6 +59,21 @@ Use the table this way:
 9. Run basis linking again when Dashboard or Reports & Export says sales still need basis.
 10. Generate an audit packet only after unresolved items are understood and documented.
 
+## Estimate Current Holdings Performance
+
+After declaring holdings, open **Reports & Export** and review **Current Holdings Estimate**. Gainz answers four separate questions so unsupported basis is not hidden inside one precise-looking number:
+
+- **Estimated current value**: declared quantity multiplied by the USD price shown for each asset.
+- **Supported recorded cost**: cost basis, including preserved USD acquisition fees, from remaining imported Buy lots with a positive supported USD value. A generic Receive row is not treated as proof of what you paid.
+- **Gain/loss on supported quantity**: current value minus supported cost for only the quantity whose basis Gainz can support.
+- **Conservative full-holdings gain estimate**: estimated current value minus supported cost, treating only the unsupported quantity as having `$0` basis.
+
+For example, if you declare `0.777 BTC`, Gainz shows what `0.777 BTC` is worth at the selected price, how much recorded cost it can support, and how much BTC still lacks supported basis. It does not silently call the unsupported amount resolved.
+
+Manual price entry keeps this step fully offline. The optional public-price refresh is off by default and requires confirmation. It requests public asset-to-USD ticker values from Coinbase Exchange and sends symbols such as `BTC-USD` only, not quantities, source files, transactions, holdings, or tax data.
+
+This is an informational unrealized holdings estimate. Holding value by itself is not a sale. The estimate does not calculate tax owed and does not change FIFO links, Form 8949, or audit-packet tax totals.
+
 <div class="note-box">
   Gainz is documentation support. It helps you see where records agree or disagree, but it does not provide tax, legal, or financial advice.
 </div>

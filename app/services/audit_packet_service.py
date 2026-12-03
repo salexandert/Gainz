@@ -49,6 +49,7 @@ class AuditPacketService:
         "PACKET_STATUS.md",
         "CPA_HANDOFF.md",
         "FOR_CPAS.md",
+        "CPA_REVIEW_BRIEF.md",
         "PRIVACY_AND_EVIDENCE_HANDLING.md",
     }
     REQUIRED_REPORT_FILES = {
@@ -67,6 +68,7 @@ class AuditPacketService:
         "packet_inventory.csv",
         "SHA256SUMS.txt",
         "audit_packet_summary.json",
+        "cpa_review_brief.json",
     }
     REQUIRED_WORKBOOK_SHEETS = {
         "Packet Status",
@@ -188,6 +190,15 @@ class AuditPacketService:
         self._write_import_warnings(packet_dir, transactions)
         self._write_import_row_receipts(packet_dir, transactions)
         self._write_source_overlap_review(packet_dir, transactions)
+        from app.services.source_controls_service import source_coverage, duplicate_candidates
+        (packet_dir / '03_manifests' / 'source_controls.json').write_text(json.dumps({
+            'coverage': source_coverage(transactions),
+            'duplicate_candidates_and_decisions': duplicate_candidates(transactions, include_reviewed=True),
+        }, indent=2, default=str), encoding='utf-8')
+        from app.services.evidence_provenance_service import document_facts
+        (packet_dir / '03_manifests' / 'evidence_field_provenance.json').write_text(json.dumps([
+            fact for record in transactions.tax_evidence_records for fact in document_facts(record)
+        ], indent=2), encoding='utf-8')
         self._write_reconciliation_work_order(packet_dir, readiness, transactions)
         self._write_cpa_resolution_workpapers(packet_dir, readiness, transactions)
         self._write_unknown_gap_memos(packet_dir, readiness, transactions)
@@ -324,6 +335,9 @@ class AuditPacketService:
             f"Readiness status: {readiness['status']}",
             f"Summary: {readiness['summary']}",
             f"Next action: {readiness['next_action']}",
+            f"Calculation scope: {(readiness.get('calculation_scope') or {}).get('status', 'Linked records only')}",
+            f"Sale transactions missing basis: {(readiness.get('calculation_scope') or {}).get('sales_missing_basis_count', 0)}",
+            f"Excluded quantities by asset: {json.dumps((readiness.get('calculation_scope') or {}).get('excluded_quantities', {}))}",
             "",
             "Open blockers:",
         ]
@@ -378,6 +392,10 @@ class AuditPacketService:
                 row for row in manifest_rows
                 if row["category"] == "tax_evidence" and row["status"] == "MISSING"
             ]),
+            "missing_transaction_sources": len([
+                row for row in manifest_rows
+                if row['category'] == 'source_file' and row['status'] == 'MISSING'
+            ]),
         }
 
     def _write_packet_status_files(self, packet_dir, readiness, manifest_rows, transactions):
@@ -397,9 +415,17 @@ class AuditPacketService:
             f"Summary: {readiness['summary']}",
             f"Next action: {readiness['next_action']}",
             "",
+            "## Calculation Scope",
+            "",
+            f"- Scope: {(readiness.get('calculation_scope') or {}).get('status', 'Linked records only')}",
+            f"- Source issues: {(readiness.get('calculation_scope') or {}).get('source_issue_count', 0)}",
+            f"- Sale transactions missing basis: {(readiness.get('calculation_scope') or {}).get('sales_missing_basis_count', 0)}",
+            f"- Excluded acquisition quantities by asset: {json.dumps((readiness.get('calculation_scope') or {}).get('excluded_quantities', {}))}",
+            "",
             "## Evidence Handling",
             "",
             f"- Copied transaction source files: {counts['copied_transaction_sources']}",
+            f"- Missing transaction source files: {counts['missing_transaction_sources']}",
             f"- Copied tax evidence files: {counts['copied_tax_evidence']}",
             f"- Reference-only tax evidence records: {counts['reference_only_evidence']}",
             f"- Missing tax evidence file paths: {counts['missing_evidence']}",
@@ -476,6 +502,7 @@ class AuditPacketService:
             "",
             "1. Open `PACKET_STATUS.md` for the exact blocker, warning, and evidence counts.",
             "2. Open `FOR_CPAS.md` for the CPA-facing review order.",
+            "   Open `CPA_REVIEW_BRIEF.md` for year-specific calculation limits and records to request.",
             "3. Open `CPA_HANDOFF.md` for the generation notes.",
             "4. Open `PRIVACY_AND_EVIDENCE_HANDLING.md` before sharing the packet.",
             "5. Review `01_reports/reconciliation_work_order.csv` for the itemized work queue.",
@@ -571,6 +598,11 @@ class AuditPacketService:
         (packet_dir / "CPA_HANDOFF.md").write_text("\n".join(lines), encoding="utf-8")
 
     def _write_for_cpas(self, packet_dir, readiness, manifest_rows, transactions):
+        from app.services.cpa_review_service import cpa_review_brief, cpa_review_markdown
+        brief = cpa_review_brief(transactions, readiness)
+        (packet_dir / 'CPA_REVIEW_BRIEF.md').write_text(cpa_review_markdown(brief), encoding='utf-8')
+        (packet_dir / '03_manifests' / 'cpa_review_brief.json').write_text(
+            json.dumps(brief, indent=2, default=str), encoding='utf-8')
         counts = self._manifest_evidence_counts(manifest_rows)
         status = (
             packet_review_status(True).upper()
@@ -597,6 +629,7 @@ class AuditPacketService:
             "## Suggested Review Order",
             "",
             "1. `PACKET_STATUS.md` for readiness, blockers, warnings, and evidence counts.",
+            "   `CPA_REVIEW_BRIEF.md` summarizes year-specific limits and exact records to request.",
             "2. `01_reports/reconciliation_work_order.csv` for the itemized unresolved work queue.",
             "3. `01_reports/cpa_resolution_workpapers.csv` for separately documented event, proceeds, basis, evidence, and reviewer fields.",
             "4. `01_reports/import_economics.csv` for source gross values, fees, and net tax amounts.",
@@ -654,6 +687,7 @@ class AuditPacketService:
             "## Network And Storage Model",
             "",
             "- Gainz does not require a hosted account, exchange API sync, wallet sync, or transaction-history upload for this workflow.",
+            "- The optional current-price refresh is off by default. When explicitly confirmed, it requests public asset-to-USD tickers and sends asset symbols only, not quantities, source files, holdings, or tax data.",
             "- Imported CSVs, saves, exports, audit packets, and evidence references are local files.",
             "- Local files remain on this computer unless the user shares, uploads, syncs, or backs them up through another service.",
             "- The local Gainz password gates the browser UI. It does not encrypt local CSV, XLSX, JSON, Markdown, or packet files.",
@@ -804,7 +838,7 @@ class AuditPacketService:
                 "\n".join([
                     "# Form 8949 Totals Suppressed",
                     "",
-                    "Gainz found source import rows that failed quantity/value consistency checks.",
+                    "Gainz found unresolved source interpretation, completeness, or valuation issues.",
                     "No Form 8949 detail or totals are published in this packet because downstream calculations are not reliable.",
                     "Correct or re-import the failed source rows, then regenerate the packet.",
                     "",
@@ -877,6 +911,7 @@ class AuditPacketService:
             "input_reliability_status",
             "source_leg",
             "source_notes",
+            "source_event_type", "source_value_meaning",
         ]
         with open(packet_dir / "01_reports" / "import_economics.csv", "w", newline="", encoding="utf-8") as file:
             writer = csv.DictWriter(file, fieldnames=fieldnames)
@@ -916,6 +951,9 @@ class AuditPacketService:
             "evidence_reference",
             "notes",
             "next_action",
+            'totals_scope', 'tax_paid_scope',
+            'short_calculated', 'short_filed', 'short_difference',
+            'long_calculated', 'long_filed', 'long_difference',
         ]
         with open(packet_dir / "01_reports" / "tax_filing_alignment.csv", "w", newline="", encoding="utf-8") as file:
             writer = csv.DictWriter(file, fieldnames=fieldnames)
@@ -939,6 +977,9 @@ class AuditPacketService:
                     "evidence_reference": row["evidence_reference"],
                     "notes": row["notes"],
                     "next_action": row["next_action"],
+                    'totals_scope': row['totals_scope'], 'tax_paid_scope': row['tax_paid_scope'],
+                    **{f'{term}_{field}': self._format_optional_money(row[f'{term}_term_comparison'][field])
+                       for term in ('short', 'long') for field in ('calculated', 'filed', 'difference')},
                 })
 
         (packet_dir / "03_manifests" / "tax_filing_alignment.json").write_text(
@@ -962,6 +1003,7 @@ class AuditPacketService:
                     "what_gainz_found",
                     "what_gainz_needs",
                     "next_action",
+                    "filing_facts",
                 ],
             )
             writer.writeheader()
@@ -976,6 +1018,7 @@ class AuditPacketService:
                     "what_gainz_found": row["what_gainz_found"],
                     "what_gainz_needs": row["what_gainz_needs"],
                     "next_action": row["next_action"],
+                    "filing_facts": json.dumps(row.get('filing_facts', {})),
                 })
 
         with open(packet_dir / "01_reports" / "tax_evidence_items.csv", "w", newline="", encoding="utf-8") as file:
@@ -1140,12 +1183,17 @@ class AuditPacketService:
                     "review_updated_at",
                     "next_action",
                     "warning",
+                    "original_event_type", "imported_type", "related_concerns", "raw_warnings",
                 ],
             )
             writer.writeheader()
             for row in import_warning_audit_rows(transactions):
                 writer.writerow({
                     "source": row["source"],
+                    "original_event_type": row.get('raw_row_type', ''),
+                    "imported_type": row.get('imported_type', ''),
+                    "related_concerns": json.dumps(row.get('concerns', [row.get('issue', '')])),
+                    "raw_warnings": json.dumps(row.get('raw_warnings', [row.get('raw', '')])),
                     "row": row["row"],
                     "active_status": row["active_status"],
                     "date": row["row_date"],
@@ -1185,6 +1233,7 @@ class AuditPacketService:
         fieldnames = [
             "source",
             "source_sha256",
+            "header_row", "data_start_row", "column_mapping_json",
             "source_row",
             "source_transaction_id",
             "original_type",
@@ -1195,6 +1244,8 @@ class AuditPacketService:
             "reason",
             "affects_calculations",
             "input_reliability_status",
+            "imported_type", "quantity", "gross_usd", "fee_usd", "net_usd",
+            "repair_receipt", "previous_type", "recalculation_revision",
         ]
         with open(packet_dir / "01_reports" / "import_row_receipts.csv", "w", newline="", encoding="utf-8") as file:
             writer = csv.DictWriter(file, fieldnames=fieldnames, extrasaction="ignore")
@@ -1392,9 +1443,11 @@ class AuditPacketService:
         )
 
     def _write_inventory(self, packet_dir):
+        inventory_path = packet_dir / '03_manifests' / 'packet_inventory.csv'
+        checksum_path = packet_dir / '03_manifests' / 'SHA256SUMS.txt'
         rows = []
         for path in sorted(packet_dir.rglob("*")):
-            if path.is_file():
+            if path.is_file() and path not in {inventory_path, checksum_path}:
                 rows.append(
                     {
                         "packet_relative_path": str(path.relative_to(packet_dir)),
@@ -1403,14 +1456,15 @@ class AuditPacketService:
                     }
                 )
 
-        with open(packet_dir / "03_manifests" / "packet_inventory.csv", "w", newline="", encoding="utf-8") as file:
+        with open(inventory_path, "w", newline="", encoding="utf-8") as file:
             writer = csv.DictWriter(file, fieldnames=["packet_relative_path", "sha256", "size_bytes"])
             writer.writeheader()
             writer.writerows(rows)
 
-        with open(packet_dir / "03_manifests" / "SHA256SUMS.txt", "w", encoding="utf-8") as file:
+        with open(checksum_path, "w", encoding="utf-8") as file:
             for row in rows:
                 file.write(f"{row['sha256']}  {row['packet_relative_path'].replace(os.sep, '/')}\n")
+            file.write(f"{self._sha256(inventory_path)}  03_manifests/packet_inventory.csv\n")
 
     def _write_summary(
         self,
@@ -1459,6 +1513,7 @@ class AuditPacketService:
             "reconciliation_work_order_rows": reconciliation_work_order_rows(readiness, transactions),
             "material_assumptions": material_assumption_rows(transactions),
             "input_reliability": readiness.get("input_reliability", {}),
+            "calculation_scope": readiness.get('calculation_scope', {}),
         }
         (packet_dir / "03_manifests" / "audit_packet_summary.json").write_text(
             json.dumps(summary, indent=2, default=str),

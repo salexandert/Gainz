@@ -22,9 +22,14 @@ from app.import_transactions.routes import (
     _public_import_result,
     _remove_data_source,
 )
+from app.stats.routes import _stats_summary
 from app.services.audit_packet_service import AuditPacketService
 from app.services.import_service import ImportService
 from app.services.import_warning_service import import_warning_review_rows
+from app.services.guided_interview_service import (
+    guided_sources_signature,
+    mark_guided_sources_complete,
+)
 from app.services.tax_evidence_service import (
     classify_tax_evidence,
     get_tax_evidence_inventory_summary,
@@ -37,7 +42,7 @@ from app.services.packet_plan_service import (
     reconciliation_work_order_rows,
 )
 from app_version import APP_VERSION
-from transaction import Buy, Sell, Send
+from transaction import Buy, Receive, Sell, Send
 from transactions import Transactions
 from utils import (
     get_audit_readiness_summary,
@@ -111,6 +116,8 @@ def import_template_context(**overrides):
             "import_warning_rows": [],
             "unresolved_import_warning_rows": [],
             "unresolved_import_warning_count": 0,
+            "unreviewed_import_warning_rows": [],
+            "unreviewed_import_warning_count": 0,
             "import_economics_count": 0,
             "import_economics_warning_count": 0,
             "import_economics_rows": [],
@@ -125,9 +132,16 @@ def import_template_context(**overrides):
             },
         },
         "guided_import": False,
+        "guided_add_source": False,
+        "guided_sources_complete": False,
     }
     context.update(overrides)
     return context
+
+
+def confirm_guided_sources(client, transactions):
+    with client.session_transaction() as state:
+        state["gainz_guided_sources_signature"] = guided_sources_signature(transactions)
 
 
 class ImportAndExportTests(unittest.TestCase):
@@ -187,6 +201,88 @@ class ImportAndExportTests(unittest.TestCase):
         self.assertIn('name="manual_batch_submit"', rendered_page)
         self.assertIn("Blank rows are ignored", rendered_page)
         self.assertIn("<summary>Add manual rows</summary>", rendered_page)
+        self.assertIn('id="open_source_review_button"', rendered_page)
+        self.assertIn('aria-controls="source-review"', rendered_page)
+        self.assertIn("Review sources", rendered_page)
+
+    def test_model_sell_page_leads_with_declared_holdings_and_collapses_lot_details(self):
+        app = create_app(config_dict["Debug"], selenium=True)
+        app.config.update(WTF_CSRF_ENABLED=False)
+        model_asset_rows = [{
+            "asset": "BTC",
+            "declared_holdings": "0.55",
+            "supported_quantity": "0.5",
+            "fully_supported_quantity": "0.5",
+            "status": "Partial basis support",
+            "next_action": "Gainz can fully model only the supported quantity.",
+        }]
+
+        with app.test_request_context("/model/"):
+            rendered_page = app.jinja_env.get_template("model.html").render(
+                model_asset_rows=model_asset_rows,
+                stats_table_data=[],
+                date_range=None,
+            )
+
+        self.assertIn("Model a potential sale", rendered_page)
+        self.assertIn("Declared holdings", rendered_page)
+        self.assertIn("Max fully supported sale", rendered_page)
+        self.assertIn("0.55", rendered_page)
+        self.assertIn("Calculate sale estimate", rendered_page)
+        self.assertIn("<details class=\"gainz-advanced-details model-current-lots-details\">", rendered_page)
+        self.assertNotIn("<details class=\"gainz-advanced-details model-current-lots-details\" open", rendered_page)
+
+    def test_stats_page_is_summary_first_and_keeps_workbench_tables_advanced(self):
+        app = create_app(config_dict["Debug"], selenium=True)
+        app.config.update(WTF_CSRF_ENABLED=False)
+        stats_summary = {
+            "reconciliation": "Not ready",
+            "reconciliation_class": "status-needs-review",
+            "asset_count": 1,
+            "verified_assets": 0,
+            "assets_needing_holdings": 0,
+            "assets_with_mismatches": 1,
+            "import_warnings": 0,
+            "unlinked_sales": 1,
+            "next_action": {
+                "title": "Resolve missing basis for 1 asset",
+                "detail": "BTC needs earlier acquisition records.",
+                "label": "Review Reconciliation Gaps",
+                "url": "/holdings_accounting/?guided=1&mode=reconcile",
+            },
+        }
+
+        with app.test_request_context("/stats/"):
+            rendered_page = app.jinja_env.get_template("stats_page.html").render(
+                years=["All Time", 2025],
+                stats_summary=stats_summary,
+                reconciliation_status={"is_reconciled": False, "message": "Missing basis remains."},
+                import_warnings=[],
+                import_warning_rows=[],
+                holdings_reconciliation_table_data=[
+                    ["BTC", "0.55", "0.5", "0.5", "0.5", "-0.05", "Unlinked sales", "Review missing basis."],
+                ],
+                stats_table_data=[],
+            )
+
+        self.assertIn("Understand your calculated activity", rendered_page)
+        self.assertIn("Best next action", rendered_page)
+        self.assertIn("Resolve missing basis for 1 asset", rendered_page)
+        self.assertIn("Choose one asset to inspect", rendered_page)
+        self.assertIn("Advanced: show transaction totals by asset", rendered_page)
+        self.assertIn('id="stats_selected_asset_workspace"', rendered_page)
+        self.assertNotIn('id="stats_transaction_totals_details" class="gainz-advanced-details stats-portfolio-advanced" open', rendered_page)
+
+    def test_stats_summary_prioritizes_unresolved_import_warnings(self):
+        summary = _stats_summary(
+            [{"symbol": "BTC", "has_sells_without_links": False, "has_unlinked_sells": False}],
+            [["BTC", "0.5", "0.5", "0.5", "0.5", "0", "Verified", "Ready"]],
+            [{"issue": "review"}],
+            unresolved_warning_count=1,
+        )
+
+        self.assertEqual("Review 1 import warning", summary["next_action"]["title"])
+        self.assertEqual("Review Import Warnings", summary["next_action"]["label"])
 
     def test_guided_import_page_prioritizes_upload_and_collapses_operational_details(self):
         app = create_app(config_dict["Debug"], selenium=True)
@@ -197,13 +293,12 @@ class ImportAndExportTests(unittest.TestCase):
                 "import_transactions.html"
             ).render(**import_template_context(guided_import=True))
 
-        self.assertIn("Step 1: Import Data", rendered_page)
-        self.assertIn("Current task", rendered_page)
-        self.assertIn("Upload source data", rendered_page)
-        self.assertIn("Try demo data or upload one exchange CSV.", rendered_page)
+        self.assertIn("Question 1 of 1", rendered_page)
+        self.assertIn("Which source file should Gainz review first?", rendered_page)
+        self.assertNotIn("Current task", rendered_page)
         self.assertIn("Try Missing-Basis Demo", rendered_page)
         self.assertIn("/import_transactions/demo_missing_basis", rendered_page)
-        self.assertIn("Step 1.1: Start With Source Data", rendered_page)
+        self.assertIn("Start with source data", rendered_page)
         self.assertIn("Optional: Add Manual Transactions", rendered_page)
         self.assertIn("Choose CSV file", rendered_page)
         self.assertIn('id="upload_exchange_csv"', rendered_page)
@@ -213,10 +308,7 @@ class ImportAndExportTests(unittest.TestCase):
         self.assertIn("<summary>Show current import status</summary>", rendered_page)
         self.assertIn("<summary>Add manual rows</summary>", rendered_page)
         self.assertIn("<summary>Review data sources and revisions</summary>", rendered_page)
-        self.assertLess(
-            rendered_page.index("Step 1.1: Start With Source Data"),
-            rendered_page.index("Show current import status"),
-        )
+        self.assertLess(rendered_page.index("Choose CSV file"), rendered_page.index("Show current import status"))
 
     def test_guided_import_page_hides_advanced_sidebar_tools(self):
         app = create_app(config_dict["Debug"], selenium=True)
@@ -248,7 +340,7 @@ class ImportAndExportTests(unittest.TestCase):
         self.assertNotIn("Advanced tools", guided_holdings_sidebar)
         self.assertNotIn("Advanced tools", guided_export_sidebar)
 
-    def test_holdings_page_has_separate_guided_declare_and_reconcile_modes(self):
+    def test_holdings_page_uses_safe_guided_declaration_and_unified_gap_queue(self):
         app = create_app(config_dict["Debug"], selenium=True)
         app.config.update(WTF_CSRF_ENABLED=False)
         stats_rows = [
@@ -279,103 +371,27 @@ class ImportAndExportTests(unittest.TestCase):
                 holdings_summary=holdings_summary,
                 guided_mode=True,
                 holdings_mode="declare",
+                review_scope={'year': 2024, 'notes': 'Synthetic dated balance scope'},
             )
-        with app.test_request_context("/holdings_accounting/?guided=1&mode=declare"):
-            ready_declare_page = app.jinja_env.get_template(
-                "holdings_accounting.html"
-            ).render(
-                stats_table_data=stats_rows,
-                holdings_summary={
-                    **holdings_summary,
-                    "assets_needing_holdings": 0,
-                },
-                guided_mode=True,
-                holdings_mode="declare",
-            )
-
-        with app.test_request_context("/holdings_accounting/?guided=1&mode=reconcile"):
-            reconcile_page = app.jinja_env.get_template(
-                "holdings_accounting.html"
-            ).render(
-                stats_table_data=stats_rows,
-                holdings_summary=holdings_summary,
-                guided_mode=True,
-                holdings_mode="reconcile",
-            )
-        with app.test_request_context("/holdings_accounting/?guided=1&mode=reconcile"):
-            complete_reconcile_page = app.jinja_env.get_template(
-                "holdings_accounting.html"
-            ).render(
-                stats_table_data=stats_rows,
-                holdings_summary={
-                    **holdings_summary,
-                    "assets_needing_holdings": 0,
-                    "assets_with_mismatch": 0,
-                    "assets_matched": 1,
-                },
-                guided_mode=True,
-                holdings_mode="reconcile",
-            )
-
-        self.assertIn("Step 2 of 4", declare_page)
-        self.assertIn("Declare Holdings", declare_page)
-        self.assertIn("Declare what you currently hold", declare_page)
-        self.assertIn("Declared holdings give Gainz the real-world target", declare_page)
-        self.assertNotIn("Continue to Reconcile Gaps", declare_page)
-        self.assertIn("Continue to Reconcile Gaps", ready_declare_page)
-        self.assertIn("Current holdings are recorded. Gainz can now compare them to imported activity.", ready_declare_page)
-        self.assertIn('id="holdings_current_task"', ready_declare_page)
-        self.assertIn('id="holdings_gap_queue" class="row" style="display: none;"', ready_declare_page)
-        self.assertIn('id="holdings_workbench_section" class="row" style="display: none;"', ready_declare_page)
-        self.assertLess(
-            ready_declare_page.index('id="holdings_current_task"'),
-            ready_declare_page.index("Current holdings are recorded"),
-        )
-        self.assertIn("holdings-guided-card-grid", declare_page)
-        self.assertIn("holdings-data-source-only", declare_page)
-        self.assertIn("Step 2.1: Bulk Current Holdings", declare_page)
-        self.assertIn("Step 2.2: Choose An Asset To Declare", declare_page)
-        self.assertIn("Step 2.3: Enter Current Holdings", declare_page)
-        self.assertIn("Confirm zero holdings", declare_page)
+        self.assertIn("Question 2 of 2", declare_page)
+        self.assertIn("What balance can you support?", declare_page)
+        self.assertIn("Saved nonzero holdings are prefilled below", declare_page)
         self.assertIn("Add Another Holding", declare_page)
-        self.assertIn("Save These Holdings And Set The Rest To 0", declare_page)
-        self.assertIn("Save Declared Holdings", declare_page)
-        self.assertNotIn("Documented Activity Classification", declare_page)
-        self.assertNotIn("Step 4: Review Readiness", declare_page)
-        self.assertNotIn("Step 3 Asset Workbench", declare_page)
+        self.assertIn("I confirm every tracked asset not listed above should be recorded as 0", declare_page)
+        self.assertIn("Review holdings change", declare_page)
+        self.assertNotIn("Save These Holdings And Set The Rest To 0", declare_page)
 
-        self.assertIn("Step 3 of 4", reconcile_page)
-        self.assertIn("Reconcile Gaps", reconcile_page)
-        self.assertNotIn("Work one asset gap at a time.", reconcile_page)
-        self.assertIn("Start with Step 3.1 below", reconcile_page)
-        self.assertIn("Step 3.1: Choose One Gap To Review", reconcile_page)
-        self.assertIn("Step 3.2: Understand This Gap", reconcile_page)
-        self.assertIn("Step 3.3: Record A Gap Decision", reconcile_page)
-        self.assertIn("Step 3.4: Confirm The Next Action", reconcile_page)
-        self.assertIn("Review one holdings gap", reconcile_page)
-        self.assertIn("A gap means imported activity does not yet explain declared holdings", reconcile_page)
-        self.assertIn('id="holdings_current_help"', reconcile_page)
-        self.assertIn("What missing basis means", reconcile_page)
-        self.assertNotIn("Open Guided Review Queue", reconcile_page)
-        self.assertIn("Start Step 3.1", reconcile_page)
-        self.assertIn("Current gap", reconcile_page)
-        self.assertIn("Advanced gap details", reconcile_page)
-        self.assertIn("Open Declare Holdings", reconcile_page)
-        self.assertIn("Review conservative full-proceeds gain using $0 basis", reconcile_page)
-        self.assertIn("What the conservative option does", reconcile_page)
-        self.assertIn("does not prove the missing", reconcile_page)
-        self.assertNotIn("Save Declared Holdings", reconcile_page)
-        self.assertNotIn("Save 0 Holdings", reconcile_page)
-        self.assertIn("Reconciliation gaps complete", complete_reconcile_page)
-        self.assertIn("Continue to Reports &amp; Export", complete_reconcile_page)
-        self.assertNotIn("Start Step 3.1", complete_reconcile_page)
-
-        custom_js = Path("app/base/static/assets/js/custom.js").read_text(encoding="utf-8")
-        self.assertIn("Step 3.2: Understand ", custom_js)
-        self.assertIn("What a holdings gap means", custom_js)
-        self.assertIn("Leave Holdings Gap As Needs Research", custom_js)
-        self.assertIn("Reconciliation gaps complete", custom_js)
-        self.assertIn("decision=conservative_max_gain", custom_js)
+        transactions = empty_transactions()
+        transactions.transactions = [Buy("BTC", 1, datetime.datetime(2024, 1, 1), 100, "source.csv")]
+        transactions.set_holdings("BTC", 1)
+        app.config["transactions"] = transactions
+        with app.test_client() as client:
+            with client.session_transaction() as state:
+                from app.services.guided_interview_service import guided_sources_signature
+                state["gainz_guided_sources_signature"] = guided_sources_signature(transactions)
+            response = client.get("/holdings_accounting/?guided=1&mode=reconcile")
+        self.assertEqual(302, response.status_code)
+        self.assertIn("/export/review_queue?guided=1", response.location)
 
     def test_import_page_renders_import_warning_workflow(self):
         app = create_app(config_dict["Debug"], selenium=True)
@@ -397,12 +413,14 @@ class ImportAndExportTests(unittest.TestCase):
                         "import_warning_rows": warning_rows,
                         "unresolved_import_warning_rows": warning_rows,
                         "unresolved_import_warning_count": 1,
+                        "unreviewed_import_warning_rows": warning_rows,
+                        "unreviewed_import_warning_count": 1,
                     }
                 )
             )
 
         self.assertIn('id="import_warning_workflow"', rendered_page)
-        self.assertIn("Import warnings need review", rendered_page)
+        self.assertIn("Import warning needs a decision", rendered_page)
         self.assertIn("Gainz found an import row that needs review", rendered_page)
         self.assertIn("Show all import warning rows", rendered_page)
         self.assertIn("coinbase.csv", rendered_page)
@@ -414,7 +432,7 @@ class ImportAndExportTests(unittest.TestCase):
         self.assertIn("I do not know yet", rendered_page)
         self.assertIn("Leave unresolved for draft only", rendered_page)
         self.assertIn("Import data is loaded, but review is still needed", rendered_page)
-        self.assertIn("Review 1 unresolved import warning", rendered_page)
+        self.assertIn("Review 1 import warning", rendered_page)
 
     def test_guided_import_current_decision_prioritizes_warning(self):
         app = create_app(config_dict["Debug"], selenium=True)
@@ -437,16 +455,17 @@ class ImportAndExportTests(unittest.TestCase):
                         "import_warning_rows": warning_rows,
                         "unresolved_import_warning_rows": warning_rows,
                         "unresolved_import_warning_count": 1,
+                        "unreviewed_import_warning_rows": warning_rows,
+                        "unreviewed_import_warning_count": 1,
                     }
                 )
         )
 
-        self.assertIn("Decide what row 261 represents", rendered_page)
-        self.assertIn("Step 1.2: Import warnings need review", rendered_page)
-        self.assertIn("Step 1.3: Confirm Imported Values", rendered_page)
-        self.assertIn("Step 1.4: Import data is loaded, but review is still needed", rendered_page)
-        self.assertIn("This needs a corrected value", rendered_page)
-        self.assertNotIn("Try demo data or upload one exchange CSV.", rendered_page)
+        self.assertIn("What happened in this source row?", rendered_page)
+        self.assertIn("Gainz found an import row that needs review", rendered_page)
+        self.assertIn("What should happen with this row?", rendered_page)
+        self.assertNotIn("Current task", rendered_page)
+        self.assertNotIn("Try Missing-Basis Demo", rendered_page)
 
     def test_source_overlap_review_starts_with_plain_language_decision(self):
         app = create_app(config_dict["Debug"], selenium=True)
@@ -480,9 +499,10 @@ class ImportAndExportTests(unittest.TestCase):
                 )
             )
 
-        self.assertIn("Review possible duplicate source files", rendered_page)
-        self.assertIn("Decide whether these files duplicate the same activity", rendered_page)
-        self.assertIn("Review row coverage before removing anything", rendered_page)
+        self.assertIn("Do you have another source file to add?", rendered_page)
+        self.assertIn("Possible overlaps</span><strong id=\"gainz_source_receipt_overlaps\">1", rendered_page)
+        self.assertIn("Do you have another source file to add?", rendered_page)
+        self.assertIn("No, my source list is complete", rendered_page)
         self.assertIn("Show source overlap evidence table", rendered_page)
 
     def test_import_page_hides_continue_until_warnings_are_resolved(self):
@@ -502,6 +522,8 @@ class ImportAndExportTests(unittest.TestCase):
                         "import_warning_rows": warning_rows,
                         "unresolved_import_warning_rows": warning_rows,
                         "unresolved_import_warning_count": 1,
+                        "unreviewed_import_warning_rows": warning_rows,
+                        "unreviewed_import_warning_count": 1,
                     },
                 )
             )
@@ -517,18 +539,45 @@ class ImportAndExportTests(unittest.TestCase):
                         "import_warning_rows": warning_rows,
                         "unresolved_import_warning_rows": [],
                         "unresolved_import_warning_count": 0,
+                        "unreviewed_import_warning_rows": [],
+                        "unreviewed_import_warning_count": 0,
                     },
                 )
             )
 
         self.assertIn("Import data is loaded, but review is still needed", blocked_page)
-        self.assertIn("Step 1.3: Confirm Imported Values", blocked_page)
-        self.assertIn("Step 1.4: Import data is loaded, but review is still needed", blocked_page)
-        self.assertIn('class="btn btn-primary btn-round btn-sm import-continue-action"', blocked_page)
+        self.assertIn("Import warning needs a decision", blocked_page)
+        self.assertIn('class="btn btn-primary import-continue-action"', blocked_page)
         self.assertIn('style="display: none;"', blocked_page)
-        self.assertIn("Import data is ready for the next step", ready_page)
-        self.assertIn("Step 1.4: Import data is ready for the next step", ready_page)
-        self.assertIn("Continue to Declare Holdings", ready_page)
+        self.assertIn("Do you have another source file to add?", ready_page)
+        self.assertIn("No, my source list is complete", ready_page)
+        self.assertIn("Add another source", ready_page)
+
+    def test_guided_add_source_hides_completion_choice_until_import_finishes(self):
+        app = create_app(config_dict["Debug"], selenium=True)
+        app.config.update(WTF_CSRF_ENABLED=False)
+
+        with app.test_request_context("/import_transactions/?guided=1&add=1"):
+            rendered_page = app.jinja_env.get_template(
+                "import_transactions.html"
+            ).render(
+                **import_template_context(
+                    guided_import=True,
+                    guided_add_source=True,
+                    data_summary={
+                        **import_template_context()["data_summary"],
+                        "transaction_count": 2,
+                    },
+                )
+            )
+
+        self.assertIn('data-guided-add-source="1"', rendered_page)
+        self.assertIn(
+            'class="alert alert-success gainz-import-continue-panel"',
+            rendered_page,
+        )
+        self.assertIn('data-guided-add-source="1"\n          style="display: none;"', rendered_page)
+        self.assertIn("Choose one additional CSV below", rendered_page)
 
     def test_import_page_renders_column_review_workflow(self):
         app = create_app(config_dict["Debug"], selenium=True)
@@ -577,7 +626,7 @@ class ImportAndExportTests(unittest.TestCase):
         self.assertIn("USD spot/total USD value column", warning_rows[0]["next_action"])
         self.assertIn("re-import using Advanced Import", warning_rows[0]["next_action"])
 
-    def test_usd_spot_withdrawal_warning_uses_owner_transfer_decision_card(self):
+    def test_usd_spot_withdrawal_warning_explains_missing_destination(self):
         transactions = empty_transactions()
 
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -600,21 +649,124 @@ class ImportAndExportTests(unittest.TestCase):
 
         warning = warning_rows[0]
         self.assertEqual("zero_usd_transfer", warning["mode"])
-        self.assertEqual("Gainz found a $0 BTC withdrawal", warning["card_title"])
-        self.assertEqual("What happened to this BTC?", warning["question"])
+        self.assertEqual(
+            "Gainz could not trace 0.03760644 BTC after this withdrawal",
+            warning["card_title"],
+        )
+        self.assertEqual(
+            "Do you know where this 0.03760644 BTC went?",
+            warning["question"],
+        )
+        self.assertEqual("Identify where 0.03760644 BTC went", warning["current_task"])
+        self.assertIn("Choose I do not know", warning["best_next_action"])
         self.assertEqual("Bitcoin Withdrawal", warning["raw_row_type"])
         self.assertEqual("$0", warning["raw_usd_amount"])
         self.assertIn("Withdrawing BTC 0.03760644", warning["notes"])
         self.assertIn("row 3: Bitcoin Buy", warning["nearby_summary"])
         self.assertIn("0.03760644 BTC", warning["nearby_summary"])
+        self.assertTrue(warning["transfer_match_searched"])
+        self.assertFalse(warning["matching_receive_found"])
+        self.assertIn(
+            "did not find a nearby matching BTC receive in the other imported records",
+            warning["summary"],
+        )
+        self.assertIn("If it was sold, swapped, spent, gifted, or paid", warning["summary"])
+        self.assertIn("Gainz will not guess", warning["summary"])
+        self.assertIn("Identify or import the receiving wallet/account record", warning["next_action"])
+        self.assertIn("documented USD fair market value", warning["next_action"])
+        self.assertEqual(
+            "Outbound transfer with no matching receive",
+            warning["likely_category"],
+        )
         self.assertEqual(
             {
-                "decision": "true_zero_value_transfer",
-                "label": "This went to my own wallet/account",
+                "decision": "owner_transfer_missing_receive",
+                "label": "It went to my own wallet/account; the receive is missing",
                 "style": "primary",
             },
             warning["decision_options"][0],
         )
+
+    def test_usd_spot_withdrawal_warning_surfaces_possible_matching_receive(self):
+        transactions = empty_transactions()
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "cash_app_report_btc2019.csv"
+            source.write_text(
+                "\n".join([
+                    "Transaction ID,Date,Transaction Type,Currency,Amount,Fee,Net Amount,Asset Type,Asset Price,Asset Amount,Status,Notes,Name,Account",
+                    "m11cax,2020-02-16 21:59:29 EST,Bitcoin Withdrawal,USD,$0,$0,$0,BTC,,0.03760644,COMPLETED,Withdrawing BTC 0.03760644,,Your Cash",
+                ]),
+                encoding="utf-8",
+            )
+            transactions.transactions = [
+                Send("BTC", 0.03760644, datetime.datetime(2020, 2, 16, 21, 59, 29), 0, str(source)),
+                Receive(
+                    "BTC",
+                    0.03760644,
+                    datetime.datetime(2020, 2, 17, 3, 5),
+                    str(Path(temp_dir) / "wallet_export.csv"),
+                    0,
+                ),
+            ]
+
+            warning_rows = import_warning_review_rows([
+                "Imported row 2 from cash_app_report_btc2019.csv with $0 USD spot price."
+            ], transactions=transactions)
+
+        warning = warning_rows[0]
+        self.assertTrue(warning["transfer_match_searched"])
+        self.assertTrue(warning["matching_receive_found"])
+        self.assertEqual(
+            "Gainz found a possible destination for 0.03760644 BTC",
+            warning["card_title"],
+        )
+        self.assertEqual(
+            "Confirm whether two BTC records are the same transfer",
+            warning["current_task"],
+        )
+        self.assertIn("wallet_export.csv", warning["matching_receive_summary"])
+        self.assertIn("Possible matching receive", warning["matching_receive_summary"])
+        self.assertIn("Confirm whether the possible matching receive", warning["next_action"])
+        self.assertEqual(
+            {
+                "decision": "true_zero_value_transfer",
+                "label": "Yes, this is my own wallet/account transfer",
+                "style": "primary",
+            },
+            warning["decision_options"][0],
+        )
+
+    def test_missing_receive_owner_transfer_decision_stays_blocking_and_explains_follow_up(self):
+        transactions = empty_transactions()
+        warning_text = "Imported row 2 from cash_app_report_btc2019.csv with $0 USD spot price."
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "cash_app_report_btc2019.csv"
+            source.write_text(
+                "\n".join([
+                    "Transaction ID,Date,Transaction Type,Currency,Amount,Fee,Net Amount,Asset Type,Asset Price,Asset Amount,Status,Notes,Name,Account",
+                    "m11cax,2020-02-16 21:59:29 EST,Bitcoin Withdrawal,USD,$0,$0,$0,BTC,,0.03760644,COMPLETED,Withdrawing BTC 0.03760644,,Your Cash",
+                ]),
+                encoding="utf-8",
+            )
+            transactions.transactions = [
+                Send("BTC", 0.03760644, datetime.datetime(2020, 2, 16, 21, 59, 29), 0, str(source))
+            ]
+            transactions.set_import_warning_review(
+                warning_text,
+                decision="owner_transfer_missing_receive",
+                note="I remember moving this to cold storage.",
+            )
+
+            warning = import_warning_review_rows(
+                [warning_text], transactions=transactions
+            )[0]
+
+        self.assertFalse(warning["is_resolved"])
+        self.assertEqual("Destination record needed", warning["review_status"])
+        self.assertIn("matching BTC receive", warning["decision_follow_up"])
+        self.assertIn("filing-readiness blocker", warning["decision_follow_up"])
 
     def test_public_mapping_prompt_does_not_create_warning_rows(self):
         result = _public_import_result({
@@ -1385,6 +1537,24 @@ class ImportAndExportTests(unittest.TestCase):
         self.assertAlmostEqual(495.0, sell.tax_usd_total)
         self.assertAlmostEqual(5.0, sell.fee)
 
+    def test_demo_sources_survive_packaged_resource_cleanup(self):
+        import shutil
+
+        transactions = empty_transactions()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            resources = root / 'temporary_resources'
+            (resources / 'demo_data').mkdir(parents=True)
+            for name in ImportService.MISSING_BASIS_DEMO_FILES:
+                shutil.copy2(Path('demo_data') / name, resources / 'demo_data' / name)
+            uploads = root / 'uploads'
+            result = ImportService(str(uploads)).import_missing_basis_demo(transactions, repo_root=resources)
+            shutil.rmtree(resources)
+            retained = Path(result['files'][0]['file_path'])
+            self.assertTrue(retained.is_file())
+            self.assertTrue(retained.is_relative_to(uploads))
+            self.assertTrue(all(Path(row.source) == retained for row in transactions.transactions))
+
     def test_missing_basis_demo_route_runs_fifo_and_returns_judge_guidance(self):
         transactions = empty_transactions()
 
@@ -1889,6 +2059,47 @@ class ImportAndExportTests(unittest.TestCase):
                 db.session.remove()
                 db.engine.dispose()
 
+    def test_guided_holdings_edit_prefills_an_explicit_zero_declaration(self):
+        transactions = empty_transactions()
+        transactions.transactions = [
+            Buy("BCH", 1, datetime.datetime(2024, 1, 1), 100, "demo"),
+        ]
+        transactions.set_holdings("BCH", 0)
+        transactions.set_tax_evidence_record(year=2024, evidence_type='review_scope', evidence_label='Synthetic dated balance scope')
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            class RouteTestConfig(config_dict["Debug"]):
+                TESTING = True
+                WTF_CSRF_ENABLED = False
+                INSTANCE_PATH = temp_dir
+                SQLALCHEMY_DATABASE_URI = f"sqlite:///{temp_dir}/test.db"
+
+            app = create_app(RouteTestConfig, selenium=True)
+            app.config["transactions"] = transactions
+
+            with app.test_client() as client:
+                with client.session_transaction() as state:
+                    from app.services.guided_interview_service import guided_sources_signature
+                    state["gainz_guided_sources_signature"] = guided_sources_signature(transactions)
+                response = client.get(
+                    "/holdings_accounting/?guided=1&mode=declare"
+                )
+
+            self.assertEqual(200, response.status_code)
+            self.assertIn(
+                b'class="form-control text-uppercase bulk-holdings-asset" value="BCH"',
+                response.data,
+            )
+            self.assertIn(
+                b'class="form-control bulk-holdings-quantity" value="0"',
+                response.data,
+            )
+
+            with app.app_context():
+                db.drop_all()
+                db.session.remove()
+                db.engine.dispose()
+
     def test_bulk_holdings_rejects_duplicate_rows(self):
         transactions = empty_transactions()
         transactions.transactions = [
@@ -1960,7 +2171,7 @@ class ImportAndExportTests(unittest.TestCase):
         source_group = next(group for group in readiness["blocker_groups"] if group["key"] == "source_overlaps")
         self.assertEqual("Review sources", source_group["action_label"])
 
-    def test_audit_readiness_prioritizes_holdings_before_basis_review(self):
+    def test_audit_readiness_prioritizes_acquisition_support_before_holdings(self):
         transactions = empty_transactions()
         transactions.transactions = [
             Buy("BTC", 1, datetime.datetime(2024, 1, 1), 100, "exchange"),
@@ -1970,9 +2181,9 @@ class ImportAndExportTests(unittest.TestCase):
         readiness = get_audit_readiness_summary(transactions)
 
         self.assertFalse(readiness["is_ready"])
-        self.assertEqual("holdings", readiness["blocker_groups"][0]["key"])
-        self.assertEqual("Enter holdings", readiness["primary_action"]["label"])
-        self.assertIn("Declare current holdings", readiness["next_action"])
+        self.assertEqual("missing_basis", readiness["blocker_groups"][0]["key"])
+        self.assertEqual("Review basis", readiness["primary_action"]["label"])
+        self.assertIn("earlier acquisition basis", readiness["next_action"])
         self.assertTrue(readiness["missing_records"]["basis_summary"])
 
     def test_leave_basis_unresolved_keeps_export_not_ready_with_research_status(self):
@@ -2038,7 +2249,7 @@ class ImportAndExportTests(unittest.TestCase):
                 "2024,300,100,200,25\n",
                 encoding="utf-8",
             )
-            transactions.set_tax_evidence_record(
+            evidence = transactions.set_tax_evidence_record(
                 year=2024,
                 evidence_type="crypto_workbook",
                 evidence_label=evidence_path.name,
@@ -2059,6 +2270,7 @@ class ImportAndExportTests(unittest.TestCase):
                     "/tax_filing_review/suggested_totals/confirm",
                     data={
                         "year": "2024",
+                        "evidence_id": evidence["evidence_id"],
                         "reported_proceeds": "300",
                         "reported_cost_basis": "100",
                         "reported_gain_loss": "200",
@@ -2121,7 +2333,7 @@ class ImportAndExportTests(unittest.TestCase):
                 return_value={"detected_taxes": str(evidence_dir)},
             ):
                 response = client.post(
-                    "/tax_filing_review/scan_evidence_folder?guided=1",
+                    "/tax_filing_review/scan_evidence_folder?guided=1&expert=1",
                     data={
                         "guided": "1",
                         "scan_location": "detected_taxes",
@@ -2130,7 +2342,7 @@ class ImportAndExportTests(unittest.TestCase):
                         "recursive": "1",
                     },
                 )
-                redirected_page = client.get(response.location)
+                redirected_page = client.get(response.location + "&expert=1")
 
             self.assertEqual(302, response.status_code)
             self.assertIn("saved_evidence=1", response.location)
@@ -2138,9 +2350,11 @@ class ImportAndExportTests(unittest.TestCase):
             self.assertIn("scan_preset=transaction_csvs", response.location)
             self.assertIn("evidence_years=2024", response.location)
             self.assertIn("scan_completed_years=2024", response.location)
-            self.assertIn(b'value="transaction_csvs" selected', redirected_page.data)
-            self.assertIn(b'value="2024"', redirected_page.data)
-            self.assertIn(b"2024 scan complete.", redirected_page.data)
+            self.assertIn(
+                b"Folder scan complete. Gainz added 1 matching evidence item by reference.",
+                redirected_page.data,
+            )
+            self.assertIn(b"coinbase_transactions_2024.csv", redirected_page.data)
             self.assertEqual(1, len(transactions.tax_evidence_records))
             self.assertEqual("coinbase_transactions_2024.csv", transactions.tax_evidence_records[0]["evidence_label"])
             self.assertIn("Transaction CSVs only", transactions.tax_evidence_records[0]["notes"])
@@ -2307,13 +2521,225 @@ class ImportAndExportTests(unittest.TestCase):
             workbook.close()
 
             self.assertEqual(200, success_response.status_code)
-            self.assertIn(b"Audit Packet Generated", success_response.data)
-            self.assertIn(b"FOR_CPAS.md", success_response.data)
-            self.assertIn(b"Copy Packet Path", success_response.data)
-            self.assertIn(b"Copy CPA Summary", success_response.data)
+            self.assertIn(b"Your audit packet was generated", success_response.data)
+            self.assertIn(b"Files copied", success_response.data)
+            self.assertIn(b"Evidence referenced only", success_response.data)
+            self.assertIn(b"Copy path", success_response.data)
             self.assertIn(b"Open README_FIRST", success_response.data)
-            self.assertIn(b"Packet Size", success_response.data)
-            self.assertIn(b"Generated", success_response.data)
+            self.assertIn(b"Open packet folder", success_response.data)
+
+            with app.app_context():
+                db.drop_all()
+                db.session.remove()
+                db.engine.dispose()
+
+    def test_results_stage_shows_declared_holdings_performance_and_saves_manual_price(self):
+        transactions = empty_transactions()
+        transactions.set_holdings("BTC", 0.777)
+        transactions.transactions = [
+            Buy("BTC", 0.5, datetime.datetime(2024, 1, 1), 20000, "exchange.csv"),
+            Receive("BTC", 0.277, datetime.datetime(2024, 2, 1), "wallet.csv", 0),
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            class ExportRouteTestConfig(config_dict["Debug"]):
+                TESTING = True
+                WTF_CSRF_ENABLED = False
+                INSTANCE_PATH = temp_dir
+                SQLALCHEMY_DATABASE_URI = f"sqlite:///{temp_dir}/test.db"
+
+            app = create_app(ExportRouteTestConfig, selenium=True)
+            app.config["transactions"] = transactions
+
+            with app.test_client() as client:
+                confirm_guided_sources(client, transactions)
+                transactions.set_tax_evidence_record(
+                    year=2024,
+                    evidence_type="guided_year_complete",
+                    evidence_label="2024 guided review complete",
+                    notes="Synthetic guided prerequisite.",
+                )
+                for row in reconciliation_work_order_rows(
+                    get_audit_readiness_summary(transactions),
+                    transactions,
+                ):
+                    if row.get("blocker_type") in {
+                        "Missing acquisition basis",
+                        "Holdings explanation needed",
+                        "Reviewed import warning blocker",
+                        "Possible overlapping source files",
+                    }:
+                        transactions.set_work_order_review(
+                            row["item_id"],
+                            decision="needs_research",
+                            note="Synthetic guided prerequisite.",
+                        )
+                save_response = client.post(
+                    "/results/prices",
+                    data={"guided": "1", "price_BTC": "60000"},
+                )
+                page_response = client.get("/results/?guided=1&expert=1&question=review")
+                home_response = client.get("/home/")
+
+            self.assertEqual(302, save_response.status_code)
+            self.assertIn("price_status=saved", save_response.location)
+            self.assertEqual(60000, transactions.get_market_price("BTC")["price_usd"])
+            self.assertIn(
+                "Updated current-price estimates for 1 asset(s)",
+                transactions.saved_descriptions,
+            )
+            self.assertIn(b"What do your declared holdings show", page_response.data)
+            self.assertIn(b"Your declared 0.777 BTC is worth about $46,620.00", page_response.data)
+            self.assertIn(b"Supported recorded cost", page_response.data)
+            self.assertIn(b"$10,000.00", page_response.data)
+            self.assertIn(b"optional conservative unknown-basis scenario", page_response.data)
+            self.assertIn(b"$36,620.00", page_response.data)
+            self.assertIn(b"This is not a filing position", page_response.data)
+            self.assertNotIn(b"Estimated Holdings Value", home_response.data)
+
+            with app.app_context():
+                db.drop_all()
+                db.session.remove()
+                db.engine.dispose()
+
+    def test_results_stage_accepts_an_explicit_zero_holdings_declaration(self):
+        transactions = empty_transactions()
+        transactions.transactions = [
+            Sell("BCH", 0.5, datetime.datetime(2024, 2, 1), 1000, "exchange.csv")
+        ]
+        transactions.set_holdings("BCH", 0)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            class ZeroHoldingsResultsConfig(config_dict["Debug"]):
+                TESTING = True
+                WTF_CSRF_ENABLED = False
+                INSTANCE_PATH = temp_dir
+                SQLALCHEMY_DATABASE_URI = f"sqlite:///{temp_dir}/test.db"
+
+            app = create_app(ZeroHoldingsResultsConfig, selenium=True)
+            app.config["transactions"] = transactions
+
+            with app.test_client() as client:
+                response = client.get(
+                    "/results/?guided=1&expert=1&question=review"
+                )
+
+            self.assertEqual(200, response.status_code)
+            self.assertIn(b"You declared no current crypto holdings", response.data)
+            self.assertIn(b"Value of declared balance", response.data)
+            self.assertIn(b"$0.00", response.data)
+            self.assertIn(b"Continue to Export", response.data)
+            self.assertNotIn(b"Current holdings are not available yet", response.data)
+
+            with app.app_context():
+                db.drop_all()
+                db.session.remove()
+                db.engine.dispose()
+
+    def test_public_price_refresh_requires_acknowledgement_and_stores_snapshot(self):
+        transactions = empty_transactions()
+        transactions.set_holdings("BTC", 0.5)
+        transactions.transactions = [
+            Buy("BTC", 0.5, datetime.datetime(2024, 1, 1), 10000, "exchange.csv")
+        ]
+        recorded_at = (
+            datetime.datetime.now(datetime.timezone.utc)
+            .replace(microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            class ExportRouteTestConfig(config_dict["Debug"]):
+                TESTING = True
+                WTF_CSRF_ENABLED = False
+                INSTANCE_PATH = temp_dir
+                SQLALCHEMY_DATABASE_URI = f"sqlite:///{temp_dir}/test.db"
+
+            app = create_app(ExportRouteTestConfig, selenium=True)
+            app.config["transactions"] = transactions
+
+            with app.test_client() as client:
+                consent_page = client.get(
+                    "/results/?guided=1&expert=1&question=price"
+                )
+                rejected = client.post(
+                    "/results/prices/refresh?guided=1&expert=1",
+                    data={"guided": "1"},
+                )
+                with patch(
+                    "app.results.routes.fetch_coinbase_usd_prices",
+                    return_value=(
+                        {
+                            "BTC": {
+                                "price_usd": 62000,
+                                "as_of": recorded_at,
+                                "source": "Coinbase Exchange public ticker",
+                            }
+                        },
+                        {},
+                    ),
+                ):
+                    accepted = client.post(
+                        "/results/prices/refresh?guided=1&expert=1",
+                        data={"guided": "1", "network_acknowledged": "1"},
+                    )
+                receipt_page = client.get(
+                    "/results/?guided=1&expert=1&question=review"
+                    "&price_status=refreshed&updated=1&failed=0"
+                )
+
+            self.assertEqual(200, consent_page.status_code)
+            self.assertIn(b'class="gainz-native-checkbox"', consent_page.data)
+            self.assertIn(b"data-network-submit disabled", consent_page.data)
+            self.assertIn(
+                b"does not send quantities, transactions, holdings, tax records, or evidence files",
+                consent_page.data,
+            )
+            self.assertIn("network_acknowledgement_required", rejected.location)
+            self.assertIn("price_status=refreshed", accepted.location)
+            snapshot = transactions.get_market_price("BTC")
+            self.assertEqual(62000, snapshot["price_usd"])
+            self.assertEqual("Coinbase Exchange public ticker", snapshot["source"])
+            self.assertIn(b"Saved 1 public price snapshot locally", receipt_page.data)
+            self.assertIn(b"BTC: $62,000.00", receipt_page.data)
+            self.assertIn(b"Coinbase Exchange public ticker", receipt_page.data)
+            self.assertIn(recorded_at[:10].encode("utf-8"), receipt_page.data)
+            self.assertIn(b"UTC", receipt_page.data)
+
+            with app.app_context():
+                db.drop_all()
+                db.session.remove()
+                db.engine.dispose()
+
+    def test_manual_holdings_price_preserves_sub_cent_values(self):
+        transactions = empty_transactions()
+        transactions.set_holdings("SHIB", 1000000)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            class ExportRouteTestConfig(config_dict["Debug"]):
+                TESTING = True
+                WTF_CSRF_ENABLED = False
+                INSTANCE_PATH = temp_dir
+                SQLALCHEMY_DATABASE_URI = f"sqlite:///{temp_dir}/test.db"
+
+            app = create_app(ExportRouteTestConfig, selenium=True)
+            app.config["transactions"] = transactions
+
+            with app.test_client() as client:
+                response = client.post(
+                    "/export/holdings_prices",
+                    data={"price_SHIB": "0.00001234"},
+                )
+                page = client.get("/export/")
+
+            self.assertEqual(302, response.status_code)
+            self.assertEqual(
+                0.00001234,
+                transactions.get_market_price("SHIB")["price_usd"],
+            )
+            self.assertIn(b"$0.00001234", page.data)
+            self.assertIn(b"$12.34", page.data)
 
             with app.app_context():
                 db.drop_all()
@@ -2377,8 +2803,9 @@ class ImportAndExportTests(unittest.TestCase):
     def test_guided_review_queue_saves_and_advances_work_order_items(self):
         transactions = empty_transactions()
         transactions.transactions = [
-            Buy("BTC", 1, datetime.datetime(2024, 1, 1), 100, "source.csv")
+            Sell("BTC", 0.5, datetime.datetime(2024, 2, 1), 200, "source.csv")
         ]
+        transactions.set_holdings("BTC", 0)
 
         with tempfile.TemporaryDirectory() as temp_dir:
             class ExportRouteTestConfig(config_dict["Debug"]):
@@ -2391,37 +2818,21 @@ class ImportAndExportTests(unittest.TestCase):
             app.config["transactions"] = transactions
 
             with app.test_client() as client:
+                confirm_guided_sources(client, transactions)
                 response = client.get("/export/review_queue?guided=1")
+                self.assertEqual(200, response.status_code)
+                self.assertIn(b"Resolve BTC missing cost basis", response.data)
+                self.assertIn(b"Do you know", response.data)
+                self.assertIn(b"I do not know yet", response.data)
+                self.assertNotIn(b"Guided Review Queue", response.data)
 
-            self.assertEqual(200, response.status_code)
-            self.assertIn(b"Step 4.2: Guided Review Queue", response.data)
-            self.assertIn(b"Guided Review Queue", response.data)
-            self.assertIn(b"Current holdings missing", response.data)
-            self.assertIn(b"Enter current BTC holdings", response.data)
-            self.assertIn(b"What amount of BTC do you currently hold", response.data)
-            self.assertIn(b"Current holdings are entered", response.data)
-            self.assertIn(b"Gap Investigator", response.data)
-            self.assertIn(b"What Gainz Knows", response.data)
-            self.assertIn(b"What Gainz Does Not Know", response.data)
-            self.assertIn(b"Safe Outcomes", response.data)
-            self.assertIn(b"It is valid to choose", response.data)
-            self.assertIn(b"Return to Reports & Export", response.data)
-            self.assertIn(b"/export/?guided=1", response.data)
-            response_text = response.data.decode("utf-8")
-            self.assertLess(
-                response_text.index("Choose the resolution outcome"),
-                response_text.index("Gap Investigator"),
-            )
-
-            readiness = get_audit_readiness_summary(transactions)
-            rows = [
-                row for row in reconciliation_work_order_rows(readiness, transactions)
-                if row.get("blocker_type") != "No open blockers"
-            ]
-            self.assertTrue(rows)
-            item_id = rows[0]["item_id"]
-
-            with app.test_client() as client:
+                readiness = get_audit_readiness_summary(transactions)
+                rows = [
+                    row for row in reconciliation_work_order_rows(readiness, transactions)
+                    if row.get("blocker_type") == "Missing acquisition basis"
+                ]
+                self.assertTrue(rows)
+                item_id = rows[0]["item_id"]
                 save_response = client.post(
                     "/export/review_queue/save",
                     data={
@@ -2434,10 +2845,8 @@ class ImportAndExportTests(unittest.TestCase):
                 )
 
             self.assertEqual(200, save_response.status_code)
-            self.assertIn(b"No Undecided Queue Items Remain", save_response.data)
-            self.assertIn(b"Deferred Items", save_response.data)
-            self.assertIn(b"/export/?guided=1#packet_preview", save_response.data)
-            self.assertIn(b"generate or refresh the packet", save_response.data)
+            self.assertIn(b"Decision saved locally", save_response.data)
+            self.assertIn(b"Explain the BTC holdings gap", save_response.data)
             record = transactions.get_work_order_review(item_id)
             self.assertEqual("needs_research", record["decision"])
             self.assertEqual("User will research source records.", record["note"])
@@ -2469,30 +2878,50 @@ class ImportAndExportTests(unittest.TestCase):
             app.config["transactions"] = transactions
 
             with app.test_client() as client:
+                confirm_guided_sources(client, transactions)
                 response = client.get("/export/review_queue?guided=1")
-                conservative_response = client.get(
+                locked_conservative = client.get(
                     "/export/review_queue?guided=1&asset=BCH&decision=conservative_max_gain"
+                )
+
+                readiness = get_audit_readiness_summary(transactions)
+                item = next(row for row in reconciliation_work_order_rows(readiness, transactions) if row.get("blocker_type") == "Missing acquisition basis")
+                branch_response = client.post(
+                    "/export/review_queue/save",
+                    data={
+                        "guided": "1",
+                        "item_id": item["item_id"],
+                        "decision": "needs_research",
+                        "workflow_action": "configure",
+                    },
+                )
+                conservative_response = client.get(
+                    f"/export/review_queue?guided=1&item_id={item['item_id']}&decision=conservative_max_gain"
                 )
 
             self.assertEqual(200, response.status_code)
             self.assertIn(b"Resolve BCH missing cost basis", response.data)
-            self.assertIn(b"Gainz found BCH sales, but not the BCH acquisition history", response.data)
             self.assertIn(b"cash_app_report.csv", response.data)
             self.assertIn(b"Import missing BCH acquisition records", response.data)
             self.assertIn(b"This BCH came from a fork/airdrop", response.data)
             self.assertIn(b"Already included in filed tax totals", response.data)
-            self.assertIn(b"Use $0 basis for a conservative full-proceeds gain", response.data)
+            self.assertIn(b"I do not know yet", response.data)
             self.assertIn(b"Send this BCH gap to CPA", response.data)
-            self.assertIn(b"CPA review options", response.data)
             self.assertIn(b"Reconstruct basis from records", response.data)
             self.assertIn(b"Correct source classification", response.data)
             self.assertIn(b"Apply a professionally directed basis adjustment", response.data)
-            self.assertNotIn(b"Keep as owner transfer", response.data)
-            self.assertNotIn(b"Decide what to do with this work order item", response.data)
+            self.assertNotIn(b"Use $0 basis for a conservative full-proceeds gain", response.data)
+            self.assertEqual(302, locked_conservative.status_code)
+            self.assertIn("prerequisite=records_unknown", locked_conservative.location)
+            self.assertEqual(200, branch_response.status_code)
+            self.assertIn(b"Records truly cannot be found", branch_response.data)
             self.assertEqual(200, conservative_response.status_code)
-            self.assertIn(b"Professional Resolution Worksheet", conservative_response.data)
-            self.assertIn(b"Conservative unknown-basis assumption", conservative_response.data)
-            self.assertIn(b"generally makes the unresolved net", conservative_response.data)
+            self.assertIn(b"Professional direction 1 of 6", conservative_response.data)
+            self.assertIn(b"What happened in this event?", conservative_response.data)
+            self.assertIn(
+                b"Unresolved event treated as a taxable disposition for conservative review",
+                conservative_response.data,
+            )
             self.assertIn(b"name=\"decision\" value=\"conservative_max_gain\"", conservative_response.data)
 
             with app.app_context():
@@ -2522,10 +2951,12 @@ class ImportAndExportTests(unittest.TestCase):
         )
 
         with app.test_client() as client:
+            confirm_guided_sources(client, transactions)
             response = client.get("/export/review_queue?guided=1")
             configured = client.post(
                 "/export/review_queue/save",
                 data={
+                    "guided": "1",
                     "item_id": item["item_id"],
                     "decision": "resolved",
                     "workflow_action": "configure",
@@ -2534,13 +2965,13 @@ class ImportAndExportTests(unittest.TestCase):
 
         self.assertEqual(200, response.status_code)
         page = response.data.decode("utf-8", errors="replace")
-        self.assertIn("Supported and unresolved amounts", page)
+        self.assertIn("Supported quantity", page)
         self.assertIn("0.20000000 BCH", page)
-        self.assertIn("0.30000000 BCH", page)
-        self.assertIn("$297.00 allocated net proceeds", page)
-        self.assertNotIn("Professional Resolution Worksheet", page)
+        self.assertIn("0.3 BCH", page)
+        self.assertIn("$297.00", page)
+        self.assertNotIn("Professional direction 1 of 6", page)
         configured_page = configured.data.decode("utf-8", errors="replace")
-        self.assertIn("Professional Resolution Worksheet", configured_page)
+        self.assertIn("Professional direction 1 of 6", configured_page)
         self.assertIn("Calculated suggestion: 0.30000000 BCH / 0.50000000 BCH", configured_page)
         self.assertIn(
             '<option value="allocated_source_value" selected>Calculated allocation from imported source transaction</option>',
@@ -2831,6 +3262,69 @@ class ImportAndExportTests(unittest.TestCase):
                 db.session.remove()
                 db.engine.dispose()
 
+    def test_guided_resolution_preview_preserves_note_and_cpa_question_for_apply(self):
+        transactions = empty_transactions()
+        sell = Sell("BCH", 0.5, datetime.datetime(2024, 2, 1), 1000, "exchange.csv")
+        sell.set_economics(
+            gross_usd_total=500,
+            fee=5,
+            net_usd_total=495,
+            economics_source="Coinbase subtotal/fee/total",
+        )
+        transactions.transactions = [sell]
+        transactions.set_holdings("BCH", 0)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            class ExportRouteTestConfig(config_dict["Debug"]):
+                TESTING = True
+                WTF_CSRF_ENABLED = False
+                INSTANCE_PATH = temp_dir
+                SQLALCHEMY_DATABASE_URI = f"sqlite:///{temp_dir}/test.db"
+
+            app = create_app(ExportRouteTestConfig, selenium=True)
+            app.config["transactions"] = transactions
+            readiness = get_audit_readiness_summary(transactions)
+            item = next(
+                row
+                for row in reconciliation_work_order_rows(readiness, transactions)
+                if row.get("blocker_type") == "Missing acquisition basis"
+            )
+            resolution_data = {
+                "guided": "1",
+                "item_id": item["item_id"],
+                "decision": "resolved",
+                "event_classification": "cash_sale",
+                "proceeds_method": "source_reported",
+                "proceeds_value": "495",
+                "basis_method": "documented_acquisition_cost",
+                "basis_value": "125",
+                "acquisition_date": "2021-03-15",
+                "resolution_status": "cpa_reviewed_position",
+                "evidence_reference": "Professional workpaper BCH-2024-01",
+                "note": "Synthetic QA direction only.",
+                "cpa_question": "Confirm the conservative treatment.",
+                "reviewer_name": "Jamie Reviewer",
+                "reviewer_role": "cpa_ea_tax_professional",
+                "professional_attestation": "yes",
+                "workflow_action": "preview",
+            }
+
+            with app.test_client() as client:
+                confirm_guided_sources(client, transactions)
+                preview = client.post("/export/review_queue/save", data=resolution_data)
+
+            self.assertEqual(200, preview.status_code)
+            self.assertIn(b'name="note" value="Synthetic QA direction only."', preview.data)
+            self.assertIn(
+                b'name="cpa_question" value="Confirm the conservative treatment."',
+                preview.data,
+            )
+
+            with app.app_context():
+                db.drop_all()
+                db.session.remove()
+                db.engine.dispose()
+
     def test_cpa_conservative_max_gain_resolution_is_short_term_zero_basis_and_disclosed(self):
         transactions = empty_transactions()
         sell = Sell("BCH", 0.5, datetime.datetime(2024, 2, 1), 1000, "exchange.csv")
@@ -2962,17 +3456,17 @@ class ImportAndExportTests(unittest.TestCase):
             app.config["transactions"] = transactions
 
             with app.test_client() as client:
+                confirm_guided_sources(client, transactions)
                 response = client.get("/export/review_queue?guided=1")
 
             self.assertEqual(200, response.status_code)
-            self.assertIn(b"Filed tax cross-check", response.data)
             self.assertIn(b"2024 filed evidence is recorded", response.data)
-            self.assertIn(b"Gainz proceeds", response.data)
+            self.assertIn(b"Gainz calculated proceeds", response.data)
             self.assertIn(b"Filed proceeds", response.data)
             self.assertIn(b"$1,200.00", response.data)
             self.assertIn(b"$150.00", response.data)
             self.assertIn(b"comparison evidence only", response.data)
-            self.assertIn(b"they do not replace source records", response.data)
+            self.assertIn(b"Filed totals do not replace missing source records", response.data)
 
             with app.app_context():
                 db.drop_all()
@@ -3155,6 +3649,13 @@ class ImportAndExportTests(unittest.TestCase):
         )
 
         with tempfile.TemporaryDirectory() as temp_dir:
+            source_path = Path(temp_dir) / 'synthetic_transactions.csv'
+            source_path.write_text('Date,Transaction Type,Asset Type,Asset Amount,Asset Price\n'
+                                   '2024-01-01,Buy,BTC,1,100\n2024-06-01,Sell,BTC,1,300\n', encoding='utf-8')
+            buy.source = str(source_path)
+            sell.source = str(source_path)
+            buy.source_row = 2
+            sell.source_row = 3
             tax_evidence_path = Path(temp_dir) / "2024_crypto_tax_workbook.csv"
             tax_evidence_path.write_text(
                 "Year,Reported Proceeds,Reported Cost Basis,Reported Gain Loss,Tax Paid\n"
@@ -3575,7 +4076,7 @@ class ImportAndExportTests(unittest.TestCase):
         skipped_receipts = [row for row in transactions.import_receipts if row["outcome"] == "Skipped"]
         self.assertEqual(1, len(skipped_receipts))
         self.assertEqual("cb-4", skipped_receipts[0]["source_transaction_id"])
-        self.assertIn("No supported crypto", skipped_receipts[0]["reason"])
+        self.assertEqual("Fiat-only activity; no crypto movement to import.", skipped_receipts[0]["reason"])
 
     def test_current_coinbase_raw_date_and_time_preview_payload_commits_atomically(self):
         transactions = empty_transactions()
@@ -3631,7 +4132,10 @@ class ImportAndExportTests(unittest.TestCase):
                     "2024-01-01T12:00:00Z", "BTC", "IN", "0.5", "0", "ledger-in", "BTC wallet", "synthetic-xpub",
                 ])
                 writer.writerow([
-                    "2024-02-01T12:00:00Z", "BTC", "OUT", "-0.1", "0.00002", "ledger-out", "BTC wallet", "synthetic-xpub",
+                    "2024-02-01T12:00:00Z", "BTC", "OUT", "-0.1", "0.00002", "ledger-in", "BTC wallet", "synthetic-xpub",
+                ])
+                writer.writerow([
+                    "2024-02-01T12:00:00Z", "BTC", "OUT", "-0.1", "0.00002", "ledger-in", "BTC wallet", "synthetic-xpub",
                 ])
 
             service = ImportService(temp_dir)
@@ -3640,11 +4144,14 @@ class ImportAndExportTests(unittest.TestCase):
                 preview["_prepared_payload_path"],
                 transactions,
             )
+            retry = service.import_native_file(str(source), transactions)
+            self.assertEqual(0, retry["imported_count"])
+            self.assertEqual(3, retry["skipped_count"])
 
         self.assertEqual("ledger_live", preview["detected_format"])
-        self.assertEqual({"Receive": 1, "Send": 1}, preview["import_preview"]["row_counts_by_type"])
-        self.assertEqual(2, result["imported_count"])
-        self.assertEqual(["receive", "send"], [row.trans_type for row in transactions.transactions])
+        self.assertEqual({"Receive": 1, "Send": 2}, preview["import_preview"]["row_counts_by_type"])
+        self.assertEqual(3, result["imported_count"])
+        self.assertEqual(["receive", "send", "send"], [row.trans_type for row in transactions.transactions])
         outgoing = transactions.transactions[1]
         self.assertEqual("BTC", outgoing.fee_currency)
         self.assertAlmostEqual(0.00002, outgoing.source_fee_amount, places=10)
@@ -3957,6 +4464,303 @@ class ImportAndExportTests(unittest.TestCase):
         self.assertEqual(1, len(generated_rows))
         self.assertTrue(generated_source_exists)
         self.assertNotIn(".building-", generated_rows[0]["source_path"])
+
+    def test_guided_source_confirmation_is_required_and_invalidated_by_new_rows(self):
+        transactions = empty_transactions()
+        transactions.transactions = [
+            Buy("BTC", 1, datetime.datetime(2024, 1, 1), 100, "first-source.csv")
+        ]
+        transactions.revision_num = 7
+        transactions.import_receipts = [
+            {"source": "first-source.csv", "source_row": 2, "outcome": "Imported"}
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            class GuidedGateConfig(config_dict["Debug"]):
+                TESTING = True
+                WTF_CSRF_ENABLED = False
+                INSTANCE_PATH = temp_dir
+                SQLALCHEMY_DATABASE_URI = f"sqlite:///{temp_dir}/test.db"
+
+            app = create_app(GuidedGateConfig, selenium=True)
+            app.config["transactions"] = transactions
+
+            with app.test_client() as client:
+                blocked = client.get(
+                    "/holdings_accounting/?guided=1&mode=declare"
+                )
+                completed = client.post(
+                    "/import_transactions/guided/complete_sources",
+                    data={"guided": "1"},
+                )
+                allowed = client.get(
+                    "/holdings_accounting/?guided=1&mode=declare"
+                )
+
+                transactions.transactions.append(
+                    Buy(
+                        "BTC",
+                        0.25,
+                        datetime.datetime(2023, 12, 31),
+                        0,
+                        "Gainz professional basis adjustment synthetic-item",
+                    )
+                )
+                still_allowed = client.get(
+                    "/holdings_accounting/?guided=1&mode=declare"
+                )
+                source_review = client.get(
+                    "/import_transactions/?guided=1"
+                )
+
+                transactions.transactions.append(
+                    Buy("ETH", 1, datetime.datetime(2024, 2, 1), 200, "second-source.csv")
+                )
+                invalidated = client.get(
+                    "/holdings_accounting/?guided=1&mode=declare"
+                )
+
+            self.assertEqual(302, blocked.status_code)
+            self.assertIn("/import_transactions/", blocked.location)
+            self.assertEqual(302, completed.status_code)
+            self.assertIn("/holdings_accounting/", completed.location)
+            self.assertEqual(200, allowed.status_code)
+            self.assertEqual(200, still_allowed.status_code)
+            self.assertIn(
+                b'id="gainz_source_receipt_imported">1',
+                source_review.data,
+            )
+            self.assertIn(
+                b'id="gainz_source_receipt_sources">1',
+                source_review.data,
+            )
+            self.assertIn(b'id="import_continue_revision">7<', source_review.data)
+            self.assertIn(b'id="import_continue_receipt_count">1<', source_review.data)
+            self.assertIn(b'href="#import_receipts_details"', source_review.data)
+            self.assertIn(b'href="/import_transactions/source_controls?guided=1"', source_review.data)
+            self.assertEqual(302, invalidated.status_code)
+            self.assertIn("/import_transactions/", invalidated.location)
+
+            with app.app_context():
+                db.drop_all()
+                db.session.remove()
+                db.engine.dispose()
+
+    def test_reconfirming_completed_sources_resumes_current_stage(self):
+        transactions = empty_transactions()
+        transactions.transactions = [
+            Buy("BTC", 1, datetime.datetime(2024, 1, 1), 100, "source.csv")
+        ]
+        transactions.set_holdings("BTC", 1)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            class GuidedResumeConfig(config_dict["Debug"]):
+                TESTING = True
+                WTF_CSRF_ENABLED = False
+                INSTANCE_PATH = temp_dir
+                SQLALCHEMY_DATABASE_URI = f"sqlite:///{temp_dir}/test.db"
+
+            app = create_app(GuidedResumeConfig, selenium=True)
+            app.config["transactions"] = transactions
+
+            with app.test_client() as client:
+                completed = client.post(
+                    "/import_transactions/guided/complete_sources",
+                    data={"guided": "1"},
+                )
+                holdings_review = client.get(
+                    "/holdings_accounting/?guided=1&mode=declare"
+                )
+
+            self.assertEqual(302, completed.status_code)
+            self.assertIn("/results/", completed.location)
+            self.assertEqual(200, holdings_review.status_code)
+            self.assertIn(b"Resume Results", holdings_review.data)
+
+            with app.app_context():
+                db.drop_all()
+                db.session.remove()
+                db.engine.dispose()
+
+    def test_guided_stage_guard_blocks_future_post_without_mutating_prices(self):
+        transactions = empty_transactions()
+        transactions.transactions = [
+            Buy("BTC", 1, datetime.datetime(2024, 1, 1), 100, "source.csv")
+        ]
+        transactions.set_holdings("BTC", 1)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            class GuidedPostConfig(config_dict["Debug"]):
+                TESTING = True
+                WTF_CSRF_ENABLED = False
+                INSTANCE_PATH = temp_dir
+                SQLALCHEMY_DATABASE_URI = f"sqlite:///{temp_dir}/test.db"
+
+            app = create_app(GuidedPostConfig, selenium=True)
+            app.config["transactions"] = transactions
+
+            with app.test_client() as client:
+                response = client.post(
+                    "/results/prices",
+                    data={"guided": "1", "price_BTC": "60000"},
+                )
+
+            self.assertEqual(302, response.status_code)
+            self.assertIn("/import_transactions/", response.location)
+            self.assertIsNone(transactions.get_market_price("BTC")["price_usd"])
+            self.assertEqual([], transactions.saved_descriptions)
+
+            with app.app_context():
+                db.drop_all()
+                db.session.remove()
+                db.engine.dispose()
+
+    def test_skipped_current_value_estimate_persists_across_results_reload(self):
+        transactions = empty_transactions()
+        transactions.transactions = [
+            Buy("BTC", 0.5, datetime.datetime(2024, 1, 1), 10000, "source.csv")
+        ]
+        transactions.set_holdings("BTC", 0.5)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            class ResultsSkipConfig(config_dict["Debug"]):
+                TESTING = True
+                WTF_CSRF_ENABLED = False
+                INSTANCE_PATH = temp_dir
+                SQLALCHEMY_DATABASE_URI = f"sqlite:///{temp_dir}/test.db"
+
+            app = create_app(ResultsSkipConfig, selenium=True)
+            app.config["transactions"] = transactions
+
+            with app.test_client() as client:
+                skipped = client.post("/results/prices/skip?expert=1")
+                first_reload = client.get(
+                    "/results/?guided=1&expert=1&question=review"
+                )
+                second_reload = client.get(
+                    "/results/?guided=1&expert=1&question=review"
+                )
+
+            self.assertEqual(302, skipped.status_code)
+            for response in (first_reload, second_reload):
+                self.assertEqual(200, response.status_code)
+                self.assertIn(b"Estimated current value", response.data)
+                self.assertIn(b"<strong>Skipped</strong>", response.data)
+                self.assertIn(
+                    b"No current-value estimate is being shown",
+                    response.data,
+                )
+
+            with app.app_context():
+                db.drop_all()
+                db.session.remove()
+                db.engine.dispose()
+
+    def test_guided_tax_evidence_prefills_selected_year_and_advances(self):
+        transactions = empty_transactions()
+        transactions.transactions = [
+            Sell("BTC", 0.1, datetime.datetime(2023, 6, 1), 300, "2023-source.csv"),
+            Sell("BTC", 0.1, datetime.datetime(2024, 6, 1), 400, "2024-source.csv"),
+        ]
+        transactions.set_tax_year_record(
+            2024,
+            reported_proceeds=123.45,
+            reported_cost_basis=67.89,
+            reported_gain_loss=55.56,
+            filing_status="Filed - crypto totals confirmed",
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            class GuidedTaxConfig(config_dict["Debug"]):
+                TESTING = True
+                WTF_CSRF_ENABLED = False
+                INSTANCE_PATH = temp_dir
+                SQLALCHEMY_DATABASE_URI = f"sqlite:///{temp_dir}/test.db"
+
+            app = create_app(GuidedTaxConfig, selenium=True)
+            app.config["transactions"] = transactions
+
+            with app.test_client() as client:
+                totals_page = client.get(
+                    "/tax_filing_review/?guided=1&expert=1&year=2024&question=totals"
+                )
+                with client.session_transaction() as state:
+                    state["gainz_guided_tax_evidence"] = {
+                        "2023": {
+                            "filing": "filed",
+                            "crypto": "included",
+                            "documents": "no_documents",
+                            "totals": "not_confirmed",
+                            "payment": "unknown",
+                        }
+                    }
+                completed = client.post(
+                    "/tax_filing_review/guided/question?expert=1",
+                    data={
+                        "guided": "1",
+                        "year": "2023",
+                        "question": "receipt",
+                        "answer": "complete",
+                    },
+                )
+                next_year = client.get(
+                    "/tax_filing_review/?guided=1&expert=1"
+                )
+
+            self.assertEqual(200, totals_page.status_code)
+            self.assertIn(b'name="year" value="2024"', totals_page.data)
+            self.assertIn(b'value="123.45"', totals_page.data)
+            self.assertIn(b'value="67.89"', totals_page.data)
+            self.assertIn(b'value="55.56"', totals_page.data)
+            self.assertEqual(302, completed.status_code)
+            self.assertEqual(200, next_year.status_code)
+            self.assertIn(b"For 2024, did you file a federal return?", next_year.data)
+
+            with app.app_context():
+                db.drop_all()
+                db.session.remove()
+                db.engine.dispose()
+
+    def test_guided_export_reveals_generation_controls_only_at_final_question(self):
+        transactions = empty_transactions()
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            class GuidedExportConfig(config_dict["Debug"]):
+                TESTING = True
+                WTF_CSRF_ENABLED = False
+                INSTANCE_PATH = temp_dir
+                SQLALCHEMY_DATABASE_URI = f"sqlite:///{temp_dir}/test.db"
+
+            app = create_app(GuidedExportConfig, selenium=True)
+            app.config["transactions"] = transactions
+
+            with app.test_client() as client:
+                readiness = client.get(
+                    "/export/?guided=1&expert=1&question=readiness"
+                )
+                location = client.get(
+                    "/export/?guided=1&expert=1&question=location&draft=1"
+                )
+                generate = client.get(
+                    "/export/?guided=1&expert=1&question=generate&draft=1"
+                )
+
+            self.assertEqual(200, readiness.status_code)
+            self.assertIn(b"Is this review ready for final or draft output?", readiness.data)
+            self.assertNotIn(b'id="export_output_location"', readiness.data)
+            self.assertNotIn(b'id="audit_packet_button"', readiness.data)
+            self.assertEqual(200, location.status_code)
+            self.assertIn(b"Where should Gainz save the output?", location.data)
+            self.assertNotIn(b'id="audit_packet_button"', location.data)
+            self.assertEqual(200, generate.status_code)
+            self.assertIn(b'id="export_output_location"', generate.data)
+            self.assertIn(b'id="audit_packet_button"', generate.data)
+            self.assertIn(b'id="draft_export_ack"', generate.data)
+
+            with app.app_context():
+                db.drop_all()
+                db.session.remove()
+                db.engine.dispose()
 
 
 if __name__ == "__main__":

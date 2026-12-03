@@ -2,6 +2,7 @@
 
 import csv
 import hashlib
+import json
 import logging
 import pandas as pd
 import os
@@ -15,6 +16,11 @@ parsers_logger = logging.getLogger('parsers')
 
 NUMERIC_RE = re.compile(r'[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?')
 INPUT_RELIABILITY_BLOCKER_PREFIX = "INPUT RELIABILITY BLOCKER:"
+FIAT_EXCLUSION_REASON = "Fiat-only activity; no crypto movement to import."
+
+
+class ImportIdentityConflict(ValueError):
+    pass
 
 COINBASE_RAW_COLUMNS = {
     'asset acquired',
@@ -692,6 +698,7 @@ def _coinbase_raw_leg(
         'Source Row': source_row,
         'Source Transaction ID': source_transaction_id,
         'Source Notes': source_notes,
+        'Source Event Type': _coinbase_raw_value(row, columns, 'transaction type', 'type'),
         'Source Quantity': str(source_quantity or '').strip(),
         'Source USD': usd_total,
         'Implied USD': usd_total,
@@ -756,7 +763,8 @@ def transform_coinbase_raw_to_standard(df):
 
         if has_disposed_crypto:
             is_transfer = any(term in raw_type for term in ('send', 'sent', 'withdraw', 'transfer'))
-            disposed_type = 'Send' if is_transfer and not abs(disposed_proceeds) else 'Sell'
+            is_sale = any(term in raw_type for term in ('sell', 'sale', 'convert', 'trade', 'swap'))
+            disposed_type = 'Send' if is_transfer or not is_sale else 'Sell'
             rows.append(_coinbase_raw_leg(
                 row,
                 columns,
@@ -764,7 +772,7 @@ def transform_coinbase_raw_to_standard(df):
                 quantity=disposed_quantity,
                 transaction_type=disposed_type,
                 usd_total=disposed_proceeds,
-                economic_source='proceeds excluding fees/spread',
+                economic_source=('source transfer value (not sale proceeds)' if disposed_type == 'Send' else 'proceeds excluding fees/spread'),
                 source_leg='disposed',
                 source_quantity=disposed_quantity_source,
             ))
@@ -772,9 +780,9 @@ def transform_coinbase_raw_to_standard(df):
         if has_acquired_crypto:
             is_receive = any(
                 term in raw_type
-                for term in ('receive', 'received', 'deposit', 'reward', 'earn', 'airdrop', 'staking')
+                for term in ('receive', 'received', 'incoming', 'deposit', 'reward', 'earn', 'airdrop', 'staking')
             )
-            acquired_type = 'Receive' if is_receive and not abs(acquired_basis) else 'Buy'
+            acquired_type = 'Receive' if is_receive else 'Buy'
             rows.append(_coinbase_raw_leg(
                 row,
                 columns,
@@ -782,7 +790,7 @@ def transform_coinbase_raw_to_standard(df):
                 quantity=acquired_quantity,
                 transaction_type=acquired_type,
                 usd_total=acquired_basis,
-                economic_source='cost basis including fees/spread',
+                economic_source=('source incoming value (origin/basis unconfirmed)' if acquired_type == 'Receive' else 'cost basis including fees/spread'),
                 source_leg='acquired',
                 source_quantity=acquired_quantity_source,
             ))
@@ -825,7 +833,9 @@ def transform_coinbase_raw_to_standard(df):
                 'Value Tolerance USD': None,
                 'Input Reliability': 'SKIPPED',
                 'Source Leg': 'none',
-                'Skip Reason': 'No supported crypto acquisition or disposal leg was present.',
+                'Skip Reason': (FIAT_EXCLUSION_REASON if (acquired_asset or disposed_asset)
+                                and all(asset in FIAT_ASSET_SYMBOLS for asset in (acquired_asset, disposed_asset) if asset)
+                                else 'No supported crypto acquisition or disposal leg was present.'),
             })
 
     return pd.DataFrame(rows)
@@ -1469,49 +1479,69 @@ def import_transactions(
     import logging
     
     # Function to check if a transaction is duplicate
-    def is_duplicate(new_trans, existing_transactions, tolerance=1e-6):
-        """Check if a transaction already exists in the collection."""
-        for trans in existing_transactions:
-            # Skip if different symbols or transaction types
-            if trans.symbol != new_trans.symbol or trans.trans_type != new_trans.trans_type:
-                continue
-                
-            # Calculate the time difference, but normalize within a day for timezone issues
-            time_diff_seconds = abs((new_trans.time_stamp.replace(tzinfo=None) - 
-                                  trans.time_stamp.replace(tzinfo=None)).total_seconds())
-            
-            # Check for specific timezone offsets (+/- 7 or 8 hours), which are common in PST/UTC conversions
-            pst_utc_diff = abs(abs(time_diff_seconds) - (7 * 3600)) < 60  # Within 1 minute of 7 hour difference
-            pdt_utc_diff = abs(abs(time_diff_seconds) - (8 * 3600)) < 60  # Within 1 minute of 8 hour difference
-              # Check for same-day transactions (within 24h) or near-identical times (within 5 minutes) for timezone conversions
-            same_time_diff = time_diff_seconds < 300  # 5 minutes
-            timezone_diff = abs(time_diff_seconds % 86400) < 300  # 5 minutes within same time of day
-            time_match = same_time_diff or timezone_diff or pst_utc_diff or pdt_utc_diff
-            
-            # Required attributes match with relaxed tolerance for quantity
-            quantity_match = abs(trans.quantity - new_trans.quantity) < max(tolerance, tolerance * trans.quantity)
-            # More relaxed tolerance for price (0.5% difference is acceptable for price variations)
-            usd_match = abs(trans.usd_spot - new_trans.usd_spot) < max(0.005 * trans.usd_spot, tolerance * trans.usd_spot)
-            
-            # For debugging - use logging instead of print statements
-            if (trans.symbol == new_trans.symbol and quantity_match and trans.trans_type == new_trans.trans_type):
-                # Get logger for parsers
-                import logging
-                logger = logging.getLogger('parsers')
-                logger.debug(f"Potential duplicate found: {trans.symbol} {trans.quantity} @ {trans.time_stamp} vs {new_trans.quantity} @ {new_trans.time_stamp}")
-                logger.debug(f"Time diff: {time_diff_seconds} seconds, time_match: {time_match}")
-            
-            if (trans.symbol == new_trans.symbol and
-                quantity_match and
-                usd_match and
-                trans.trans_type == new_trans.trans_type and
-                time_match):
-                # Get logger for parsers
-                import logging
-                logger = logging.getLogger('parsers')
-                logger.info(f"Found duplicate: {new_trans.symbol} {new_trans.quantity} vs {trans.quantity}, diff={abs(trans.quantity - new_trans.quantity)}")
+    def matching_transaction(new_trans, existing_transactions):
+        """Only a stable identity or an exact event is safe to exclude automatically."""
+        def matches_number(existing, saved, incoming):
+            if saved == incoming:
                 return True
-        return False
+            # XLSX stores numbers at 16 significant digits. Only accept its exact
+            # representation for the same receipted row, never across edited files.
+            if (saved is None or incoming is None
+                    or existing.source != new_trans.source
+                    or existing.source_row != new_trans.source_row
+                    or (new_trans.source_row, new_trans.symbol, new_trans.trans_type) not in original_rows):
+                return False
+            return saved == float(format(incoming, '.16g'))
+
+        for trans in existing_transactions:
+            if trans.symbol != new_trans.symbol:
+                continue
+            # Saved workbooks preserve source wall time but cannot store a timezone.
+            old_time, new_time = trans.time_stamp, new_trans.time_stamp
+            same_time = old_time == new_time
+            if (old_time.tzinfo is None) != (new_time.tzinfo is None):
+                same_time = old_time.replace(tzinfo=None) == new_time.replace(tzinfo=None)
+            old_id = str(getattr(trans, 'source_transaction_id', '') or '')
+            new_id = str(getattr(new_trans, 'source_transaction_id', '') or '')
+            old_family = str(getattr(trans, 'economics_source', '')).split(' ')[0]
+            new_family = str(getattr(new_trans, 'economics_source', '')).split(' ')[0]
+            if old_id and new_id:
+                if old_id == new_id and old_family == new_family:
+                    if (old_family == 'Ledger'
+                            and getattr(trans, 'source_leg', '') == 'wallet_movement'
+                            and getattr(new_trans, 'source_leg', '') == 'wallet_movement'):
+                        # A blockchain hash can identify several wallet operations.
+                        # Preserve separate rows even when their displayed details match.
+                        fields = ('source_row', 'source_notes', 'trans_type')
+                        if (os.path.basename(str(trans.source)) == os.path.basename(str(new_trans.source))
+                                and same_time
+                                and matches_number(trans, trans.quantity, new_trans.quantity)
+                                and matches_number(trans, trans.source_fee_amount, new_trans.source_fee_amount)
+                                and all(getattr(trans, field, None) == getattr(new_trans, field, None)
+                                        for field in fields)):
+                            return trans
+                        continue
+                    # A conversion can have two legs under the same source ID.
+                    if getattr(trans, 'source_leg', '') == getattr(new_trans, 'source_leg', ''):
+                        if (trans.trans_type != new_trans.trans_type or not matches_number(trans, trans.quantity, new_trans.quantity)
+                                or not same_time
+                                or not matches_number(trans, trans.net_usd_total, new_trans.net_usd_total)
+                                or not matches_number(trans, trans.fee or 0, new_trans.fee or 0)):
+                            raise ImportIdentityConflict('The same source transaction ID has a different type, quantity, date, or economic value. Review earlier imports / restore the source row before re-importing.')
+                        return trans
+                continue
+            if trans.trans_type != new_trans.trans_type:
+                continue
+            if (not old_id and not new_id
+                    and getattr(trans, 'source_row', None) == getattr(new_trans, 'source_row', None)
+                    and same_time
+                    and matches_number(trans, trans.quantity, new_trans.quantity)
+                    and matches_number(trans, trans.gross_usd_total, new_trans.gross_usd_total)
+                    and matches_number(trans, trans.net_usd_total, new_trans.net_usd_total)
+                    and matches_number(trans, trans.fee or 0, new_trans.fee or 0)
+                    and os.path.basename(str(trans.source)) == os.path.basename(str(new_trans.source))):
+                return trans
+        return None
 
     try:
         import_warnings = []
@@ -1523,6 +1553,16 @@ def import_transactions(
         # Read the CSV file
         header_row = int(header_row or 1)
         data_start_row = int(data_start_row or (header_row + 1))
+        source_hash = _file_sha256(file_path)
+        original_rows = {
+            (row.get('source_row'), row.get('asset'), row.get('imported_type'))
+            for row in getattr(transactions, 'import_receipts', []) or []
+            if row.get('outcome') == 'Imported' and row.get('source_sha256') == source_hash
+            and str(row.get('source')) == str(file_path)
+            and str(row.get('header_row')) == str(header_row)
+            and str(row.get('data_start_row')) == str(data_start_row)
+            and (row.get('column_mapping_json') or '{}') == json.dumps(column_mapping or {})
+        }
         # Keep the source cell text intact. In particular, pandas must not turn a
         # small decimal quantity into a float whose string form loses the source
         # representation used by the import receipt.
@@ -1623,7 +1663,7 @@ def import_transactions(
                         'source_transaction_id': str(row.get('Source Transaction ID', '') or ''),
                         'transaction_type': str(row.get('Transaction Type', '') or ''),
                         'asset': str(row.get('Asset Type', '') or ''),
-                        'reason': 'Missing or non-crypto asset.',
+                        'reason': FIAT_EXCLUSION_REASON if symbol in FIAT_ASSET_SYMBOLS else 'Missing or non-crypto asset.',
                         'affects_calculations': False,
                     })
                     continue
@@ -1696,6 +1736,7 @@ def import_transactions(
                     ),
                     input_reliability_status=row.get('Input Reliability', 'NOT_CHECKED'),
                     source_leg=row.get('Source Leg', ''),
+                    source_event_type=row.get('Source Event Type', row.get('Transaction Type', '')),
                 )
 
                 integrity_check = {
@@ -1711,6 +1752,11 @@ def import_transactions(
                     'tolerance_usd': temp_trans.value_tolerance_usd,
                     'status': temp_trans.input_reliability_status,
                     'outcome': 'Pending',
+                    'original_type': temp_trans.source_event_type,
+                    'quantity': quantity,
+                    'gross_usd': temp_trans.gross_usd_total,
+                    'fee_usd': temp_trans.fee or 0,
+                    'net_usd': temp_trans.net_usd_total,
                 }
                 integrity_checks.append(integrity_check)
 
@@ -1726,8 +1772,16 @@ def import_transactions(
                         "Map a USD spot price or total USD value column if this is not intentional."
                     )
 
+                if csv_format == 'coinbase_raw' and temp_trans.trans_type in {'send', 'receive'}:
+                    import_warnings.append(
+                        f"Imported row {source_row_number} from {os.path.basename(file_path)} with "
+                        + ('transfer ownership review needed.' if temp_trans.trans_type == 'send'
+                           else 'incoming origin and acquisition cost review needed.')
+                    )
+
                 # Check for duplicates before adding
-                if is_duplicate(temp_trans, transactions.transactions):
+                duplicate = matching_transaction(temp_trans, transactions.transactions)
+                if duplicate is not None:
                     # Use logger instead of print
                     import logging
                     logger = logging.getLogger('parsers')
@@ -1739,6 +1793,7 @@ def import_transactions(
                         'transaction_type': temp_trans.trans_type,
                         'asset': symbol,
                         'reason': 'Duplicate or companion-source activity already imported.',
+                        'duplicate_of_uid': duplicate.uid,
                         'affects_calculations': False,
                     })
                     integrity_check['outcome'] = 'Skipped'
@@ -1747,6 +1802,15 @@ def import_transactions(
                     transactions_added = True
                     imported_count += 1
                     integrity_check['outcome'] = 'Imported'
+            except ImportIdentityConflict as exc:
+                import_warnings.append(f"Skipped row {source_row_number} from {os.path.basename(file_path)}: {exc}")
+                skipped_count += 1
+                skipped_rows.append({'source_row': source_row_number,
+                                     'source_transaction_id': str(row.get('Source Transaction ID') or ''),
+                                     'asset': str(row.get('Asset Type') or ''),
+                                     'transaction_type': str(row.get('Transaction Type') or ''),
+                                     'reason': str(exc), 'affects_calculations': True})
+                continue
             except KeyError:
                 warning = (
                     f"Skipped row {source_row_number if 'source_row_number' in locals() else row_number} from {os.path.basename(file_path)}: "
@@ -1785,7 +1849,6 @@ def import_transactions(
 
         existing_warnings = getattr(transactions, 'import_warnings', [])
         transactions.import_warnings = existing_warnings + import_warnings
-        source_hash = _file_sha256(file_path)
         import_receipts = []
         for check in integrity_checks:
             if check.get('outcome') != 'Imported':
@@ -1795,7 +1858,12 @@ def import_transactions(
                 'source_sha256': source_hash,
                 'source_row': check.get('source_row'),
                 'source_transaction_id': check.get('source_transaction_id', ''),
-                'original_type': check.get('transaction_type', ''),
+                'original_type': check.get('original_type', check.get('transaction_type', '')),
+                'imported_type': check.get('transaction_type', ''),
+                'quantity': check.get('quantity'),
+                'gross_usd': check.get('gross_usd'),
+                'fee_usd': check.get('fee_usd'),
+                'net_usd': check.get('net_usd'),
                 'asset': check.get('asset', ''),
                 'source_quantity': check.get('source_quantity', ''),
                 'interpreted_quantity': check.get('interpreted_quantity', ''),
@@ -1820,6 +1888,7 @@ def import_transactions(
                 'interpreted_quantity': '',
                 'outcome': 'Skipped',
                 'reason': skipped.get('reason', ''),
+                'duplicate_of_uid': skipped.get('duplicate_of_uid', ''),
                 'affects_calculations': bool(skipped.get('affects_calculations')),
                 'input_reliability_status': 'SKIPPED',
             })
@@ -1828,6 +1897,9 @@ def import_transactions(
             for receipt in getattr(transactions, 'import_receipts', []) or []
             if str(receipt.get('source') or '') != str(file_path)
         ]
+        for receipt in import_receipts:
+            receipt.update(header_row=header_row, data_start_row=data_start_row,
+                           column_mapping_json=json.dumps(column_mapping or {}))
         transactions.import_receipts = existing_receipts + import_receipts
 
         transactions.last_import_result = {
@@ -1837,6 +1909,10 @@ def import_transactions(
             "warnings": import_warnings,
             "skipped_rows": skipped_rows,
             "integrity_checks": integrity_checks,
+            "source_event_count": len(set(int(row.get('Source Row', index)) for index, row in trans_df.iterrows())),
+            "normalized_leg_count": len(trans_df),
+            "excluded_leg_count": skipped_count,
+            "pending_leg_count": 0,
             "import_receipts": import_receipts,
             "input_reliability_failed": any(
                 row.get('status') == 'BLOCKING' for row in integrity_checks

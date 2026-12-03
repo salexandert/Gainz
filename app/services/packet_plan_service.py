@@ -4,13 +4,39 @@ import os
 from pathlib import Path
 
 
+def transaction_source_inventory(transactions):
+    """Retain unavailable imported paths without treating manual-entry labels as files."""
+    receipt_paths = {str(row.get('source') or '') for row in
+                     getattr(transactions, 'import_receipts', []) or []}
+    sources = set(receipt_paths)
+    for transaction in getattr(transactions, 'transactions', []) or []:
+        source = str(getattr(transaction, 'source', '') or '')
+        prefix = 'Gainz professional documented disposition from '
+        if source.startswith(prefix):
+            source = source[len(prefix):]
+        source = source.removesuffix(' Reclassified in Gainz App')
+        sources.add(source)
+    rows = []
+    seen = set()
+    for source in sorted(sources):
+        if not source or source.startswith(('Gainz App ', 'Gainz professional basis adjustment ')):
+            continue
+        path = Path(source)
+        exists = path.is_file()
+        if not (exists or path.is_absolute() or source in receipt_paths
+                or (path.suffix and ('/' in source or '\\' in source))):
+            continue
+        identity = os.path.normcase(str(path.resolve()))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rows.append({'source_path': source, 'name': path.name,
+                     'status': 'AVAILABLE' if exists else 'MISSING'})
+    return rows
+
+
 def transaction_source_paths(transactions):
-    sources = set()
-    for transaction in getattr(transactions, "transactions", []) or []:
-        source = getattr(transaction, "source", "")
-        if source and os.path.exists(str(source)):
-            sources.add(str(source))
-    return sorted(sources)
+    return [row['source_path'] for row in transaction_source_inventory(transactions)]
 
 
 def tax_evidence_packet_counts(transactions):
@@ -117,7 +143,10 @@ def material_assumption_rows(transactions):
 
 
 def get_packet_preview(transactions, readiness, output_dir):
-    source_paths = transaction_source_paths(transactions)
+    from app.services.cpa_review_service import cpa_review_brief
+    source_inventory = transaction_source_inventory(transactions)
+    available_sources = [row for row in source_inventory if row['status'] == 'AVAILABLE']
+    missing_sources = [row for row in source_inventory if row['status'] == 'MISSING']
     evidence_counts = tax_evidence_packet_counts(transactions)
     is_ready = bool(readiness.get("is_ready"))
     packet_prefix = "gainz_audit_packet" if is_ready else "gainz_audit_packet_DRAFT"
@@ -130,8 +159,10 @@ def get_packet_preview(transactions, readiness, output_dir):
         "status": packet_review_status(is_ready),
         "status_class": readiness.get("status_class", ""),
         "is_draft": not is_ready,
-        "copied_files_count": len(source_paths) + evidence_counts["copied"],
-        "transaction_source_files_count": len(source_paths),
+        "copied_files_count": len(available_sources) + evidence_counts["copied"],
+        "transaction_source_files_count": len(available_sources),
+        "missing_transaction_source_count": len(missing_sources),
+        "missing_transaction_sources": missing_sources,
         "copied_tax_evidence_count": evidence_counts["copied"],
         "reference_only_files_count": evidence_counts["reference_only"],
         "missing_tax_evidence_count": evidence_counts["missing"],
@@ -139,15 +170,18 @@ def get_packet_preview(transactions, readiness, output_dir):
         "unresolved_blockers": unresolved_items,
         "unresolved_blocker_group_count": len(unresolved_groups),
         "unresolved_blocker_groups": unresolved_groups,
+        "calculation_scope": readiness.get('calculation_scope', {}),
         "work_order_review_summary": readiness.get("work_order_review_summary", {}),
         "material_assumption_count": len(assumptions),
         "material_assumptions": assumptions,
         "output_folder": str(output_dir or ""),
         "packet_name": f"{packet_prefix}_YYYY-MM-DD_HH-MM-SS",
+        "cpa_review_brief": cpa_review_brief(transactions, readiness),
     }
 
 
 WORK_ORDER_PRIORITIES = {
+    "Original source file unavailable": (5, "P0 restore source records"),
     "Missing acquisition basis": (10, "P1 missing acquisition basis"),
     "Reviewed import warning blocker": (20, "P2 reviewed import warning blocker"),
     "Import warning decision": (20, "P2 import warning decision"),
@@ -701,6 +735,11 @@ def reconciliation_work_order_rows(readiness, transactions=None):
             "next_action": next_action,
             "status": status,
         })
+
+    for row in readiness.get('missing_records', {}).get('source_files', []) or []:
+        add_row('Original source file unavailable', source_file=row['source_path'],
+                suspected_issue='The imported source file is no longer available at its recorded path.',
+                next_action='Restore the original source file at the recorded path, or review and re-import the correct source. Do not invent replacement transactions.')
 
     for row in readiness.get("missing_records", {}).get("current_holdings", []) or []:
         add_row(

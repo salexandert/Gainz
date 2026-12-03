@@ -28,21 +28,22 @@ If you forget the local password, use **Reset Password** in the launcher. Gainz 
 
 After sign-in, start on **Dashboard**. This opens the **Guided Reconciliation** flow.
 
-The first screen is split into four numbered stages:
+The guided interview uses six numbered stages. The progress line stays visible as you move between questions:
 
-- **1 Import**: load exchange CSVs, demo data, or source-backed manual rows.
-- **2 Declare Holdings**: enter what you currently hold.
-- **3 Reconcile**: review holdings gaps, missing basis, transfer questions, and research notes.
-- **4 Review & Export**: review readiness and generate the workbook or audit packet.
+- **1 Source Files**: load exchange CSVs or synthetic demo data, then review input correctness and source coverage.
+- **2 Current Holdings**: enter dated, supported balances or document that a balance is unknown.
+- **3 Resolve Gaps**: review one missing-basis, holdings, or transfer question at a time.
+- **4 Tax Evidence**: review filing evidence and confirmed totals separately for each year.
+- **5 Results**: review calculation limits and optionally estimate current holdings value.
+- **6 Export**: choose output, inspect the preview, acknowledge draft limits when required, and generate the packet.
 
 Gainz opens the stage that needs your attention now. You can click a lower stage to review what already happened. Future stages open as previews only and point you back to the current task until earlier work is ready. **Next step** stays locked when Gainz still needs the current stage completed.
 
-Each stage includes **Done when** criteria so you know what has to be true before moving on. The old dashboard counts and review groups are still available under **Show status details**, but they are collapsed by default so the first thing you see is the current step.
+Each question identifies the decision and next action. Detailed tables and source controls remain available in Expert mode. Unknown history can continue through the research path without being presented as resolved or filing-ready.
 
 Guided pages also include a **Current task / Why / Best next action** band. Read this first when you land on a page; it tells you what Gainz is asking you to decide before showing source details or advanced tools.
 
-![Gainz Guided Reconciliation]({{ '/assets/screenshots/gainz-home.png' | relative_url }})
-{: .screenshot-frame }
+Before generating a packet, expand **CPA handoff brief** to see year-specific calculation limits and open records requests. The packet includes the same brief as `CPA_REVIEW_BRIEF.md` and `03_manifests/cpa_review_brief.json`. Original transaction files that are unavailable stay listed in preview and the manifest and keep the output draft-only. Reference-only evidence is not copied; arrange separate secure delivery of any documents your professional needs.
 
 ## 3. Import Transaction Files
 
@@ -139,7 +140,9 @@ Use **Import** for source warnings and source-management decisions.
 
 If Gainz shows import warnings, review them before relying on generated reports. The warning table shows source file, row number, date, type, asset, quantity, issue, likely category, and review decision.
 
-For each warning, answer the plain-language question Gainz shows. A `$0` withdrawal usually asks whether the asset went to your own wallet/account, was sold/spent/paid to someone, is still unknown, or imported incorrectly.
+For each warning, answer the plain-language question Gainz shows. For a `$0` withdrawal, Gainz compares the asset, quantity, and date with imported receive records. It tells you whether it found a possible destination or could not trace the withdrawal into the other imported records.
+
+When no matching receive is found, Gainz asks whether the asset moved to another wallet/account you owned or left your ownership through a sale, swap, purchase, gift, or payment. If it left your ownership, record what you received and its documented USD fair market value at that time. Gainz does not infer a sale or invent a value from the missing receive alone. An own-account transfer without its receiving record stays open until you identify the destination, import the receive, or document the remaining uncertainty for research.
 
 Use **Advanced import repair** only when the source row or mapped columns look wrong. In that path, open the source file, check the row number and USD spot/total USD value column, then re-import with Advanced Import if needed.
 
@@ -149,7 +152,9 @@ Unresolved warnings stay visible in Reports & Export and the audit packet.
 
 Open **Tax Evidence** before generating a packet for a real filing review.
 
-Use **Tax Evidence Inventory** to scan a local tax evidence folder or add one item at a time. Gainz classifies filenames and notes as filed returns, Form 8949, Schedule D, payment receipts, crypto workbooks, broker forms, transaction CSVs, estimates, or zero/not-applicable confirmations.
+Use **Tax Evidence Inventory** to scan a local tax evidence folder or add one item at a time. Filenames and notes can suggest a document type, but they do not confirm that a return was filed or that no crypto activity applies.
+
+After adding a file, choose **Review detected details** to check or correct its tax year and document type. You can continue without checking. Saving these details does not record filed amounts, confirm payment, or change whether the document is copied into a packet.
 
 For supported CSV and XLSX evidence, Gainz can find multiple years from explicit `Year` or `Tax Year` columns and tax-year wording inside the file. It does not treat an unrelated four-digit dollar amount or generated date as a filing year. An IRS Record of Account is listed as filed-return/account evidence; it is not counted as a payment receipt or proof of a payment amount.
 
@@ -157,7 +162,7 @@ For broad folder scans, use the year, file type, include-keyword, and exclude-ke
 
 Gainz skips likely app/output folders by default during tax evidence scans, including prior `gainz_audit_packet_*`, `audit_packets`, `exports`, `uploads`, `downloads`, `package`, and `90_Gainz_Product_Review_Archive` folders. This keeps generated packets, downloaded builds, and product-review archives from becoming duplicate evidence. When available, scan a curated year folder such as `01_Tax_Years`.
 
-Review **Confirm Suggested Filed Totals**. When Gainz can read clear values from local CSV, XLSX, or readable PDF evidence, it shows possible filed proceeds, cost basis, gain/loss, and tax-paid values with a confidence label and source file. Confirm, edit, or mark the year as needs research. Suggested totals are not treated as recorded filed totals until you save a review decision.
+Review **Confirm Suggested Filed Totals**. Confirm or edit spreadsheet suggestions only after checking the official filed records. Readable PDFs may show unverified amounts with source pages; they cannot be submitted through the spreadsheet confirmation shortcut. Use **Review individual document facts** to record an amount with its scope and page. Image-only pages, conflicting amounts, and PDFs beyond the scan limits need manual review.
 
 Gainz extracts suggestions only from supported filing/workbook evidence types and records the source row or field used for each value. Conflicting or suspicious values remain low confidence. Transaction exports, manifests, prior packet outputs, and product-review files are not treated as filed totals. A current open tax year without an explicit filed/amended/accepted status is labeled **Open tax year - filing not due**, not as a missing filing.
 
@@ -176,7 +181,7 @@ If acquisition records truly cannot be reconstructed, the professional can choos
 ![Gainz professional treatment calculation preview]({{ '/assets/screenshots/gainz-professional-resolution-preview.png' | relative_url }})
 {: .screenshot-frame }
 
-Use **Stats & Charts** as an advanced inspection page when you need deeper asset-level details, current-lot estimates, sales rows, Form 8949 rows, or charts. It is useful for analysis, but Dashboard and Reports & Export are the main workflow guides.
+Use **Portfolio Review** when you need asset-level reconciliation status, current-lot estimates, sales rows, Form 8949 rows, or charts. It leads with the next review item and keeps raw calculation tables under advanced details.
 
 ![Gainz Stats and Charts advanced review page]({{ '/assets/screenshots/gainz-stats-charts.png' | relative_url }})
 {: .screenshot-frame }
@@ -198,6 +203,10 @@ The **Readiness Review** panel shows:
 - Tax evidence inventory items.
 - Missing acquisition basis before sales.
 - Next action.
+
+Below readiness, **Current Holdings Estimate** translates declared holdings into a best-available performance view. For each asset, it shows declared quantity, the USD price and as-of source, estimated current value, supported remaining Buy-lot cost basis including preserved USD acquisition fees, unsupported-basis quantity, gain/loss for the supported quantity, and a separate conservative full-holdings gain estimate. A generic Receive row is not treated as proof of what the user paid. The conservative estimate treats only unsupported basis as `$0`; it does not claim the missing basis is resolved.
+
+Enter a current USD price manually to keep the estimate fully offline. The optional **Refresh Public Prices** action requires confirmation and sends asset symbols such as `BTC-USD` to Coinbase Exchange. It does not send quantities, source files, transactions, holdings, or tax data. These are unrealized performance estimates; holding value by itself is not a sale. The estimates never change FIFO links, Form 8949, or packet tax totals.
 
 If the status is `Not ready`, review the listed blockers before using the packet. Gainz should tell you whether the blockers are current-holdings gaps, unreviewed import warnings, missing basis before sales, overlapping source files, missing tax evidence, or draft-only research items.
 

@@ -67,7 +67,7 @@
             <strong>{{ audit_readiness.metrics.form_8949_gain_loss }}</strong>
           </div>
           <div class="audit-readiness-item">
-            <span>Unlinked Sales</span>
+            <span>Assets with sales missing basis</span>
             <strong>{{ audit_readiness.metrics.assets_with_unlinked_sales }}</strong>
           </div>
           <div class="audit-readiness-item">
@@ -261,6 +261,159 @@
 </div>
 <!-- /Audit Readiness -->
 
+<!-- Current Holdings Performance -->
+<div class="row" id="holdings-performance">
+  <div class="col-md-12">
+    <div class="card">
+      <div class="card-body">
+        <div class="d-flex flex-wrap justify-content-between align-items-start">
+          <div>
+            <h2 class="gainz-section-title">Current Holdings Estimate</h2>
+            <p class="card-category">What your declared holdings may be worth now, minus the acquisition cost Gainz can support.</p>
+          </div>
+          <span class="gainz-status-badge status-advisory">Informational estimate</span>
+        </div>
+
+        {% if request.args.get('price_status') == 'saved' %}
+        <div class="alert alert-success mt-3" role="status">
+          Saved current-price estimates for {{ request.args.get('updated', '1') }} asset(s). The values below have been recalculated.
+        </div>
+        {% elif request.args.get('price_status') == 'refreshed' %}
+        <div class="alert alert-success mt-3" role="status">
+          Refreshed {{ request.args.get('updated', '0') }} public price(s).{% if request.args.get('failed', '0') != '0' %} {{ request.args.get('failed') }} asset price(s) could not be refreshed.{% endif %}
+        </div>
+        {% elif request.args.get('price_status') == 'network_acknowledgement_required' %}
+        <div class="alert alert-warning mt-3" role="alert">Confirm the limited network request before refreshing public prices.</div>
+        {% elif request.args.get('price_status') == 'refresh_failed' %}
+        <div class="alert alert-warning mt-3" role="alert">No public prices could be refreshed. You can enter USD prices manually and keep the workflow offline.</div>
+        {% elif request.args.get('price_status') == 'invalid' %}
+        <div class="alert alert-warning mt-3" role="alert">Enter a positive USD price for {{ request.args.get('asset', 'each asset') }}.</div>
+        {% elif request.args.get('price_status') == 'empty' %}
+        <div class="alert alert-warning mt-3" role="alert">Enter at least one USD price before saving.</div>
+        {% endif %}
+
+        {% if not holdings_performance.has_declared_holdings %}
+        <div class="audit-next-action mt-3">
+          <strong>Current holdings are needed first.</strong>
+          <p class="mb-2">Declare the assets and quantities you own now so Gainz can estimate current value and compare that value with supported remaining basis.</p>
+          <a class="btn btn-sm btn-primary" href="{{ url_for('holdings_accounting_blueprint.holdings_accounting', guided=1, mode='declare') }}">Declare current holdings</a>
+        </div>
+        {% else %}
+        <div class="gainz-holdings-estimate-note" role="note">
+          <strong>How to read this estimate</strong>
+          <p>
+            Gainz multiplies each declared quantity by the price shown below. It subtracts only cost basis supported by remaining imported Buy lots, including preserved USD acquisition fees.
+            Any unsupported quantity is shown separately; the conservative estimate treats only that unsupported basis as $0.
+          </p>
+          <p class="mb-0"><strong>This is an unrealized performance estimate, not a sale or a tax calculation. It does not change Form 8949, FIFO links, or packet tax totals.</strong></p>
+        </div>
+
+        <div class="audit-readiness-grid gainz-holdings-summary-grid" aria-label="Declared holdings performance summary">
+          <div class="audit-readiness-item">
+            <span>Estimated Current Value</span>
+            <strong>{{ holdings_performance.estimated_market_value_display }}</strong>
+            <small>{{ holdings_performance.priced_asset_count }} of {{ holdings_performance.declared_asset_count }} declared asset(s) priced</small>
+          </div>
+          <div class="audit-readiness-item">
+            <span>Supported Recorded Cost</span>
+            <strong>{{ holdings_performance.supported_basis_display }}</strong>
+            <small>Basis and preserved USD fees found in remaining Buy lots</small>
+          </div>
+          <div class="audit-readiness-item">
+            <span>Gain/Loss On Supported Quantity</span>
+            <strong>{{ holdings_performance.supported_gain_loss_display }}</strong>
+            <small>Current value minus supported cost for supported quantity only</small>
+          </div>
+          <div class="audit-readiness-item">
+            <span>Conservative Full-Holdings Gain</span>
+            <strong>{{ holdings_performance.conservative_gain_estimate_display }}</strong>
+            <small>Assumes $0 basis for unsupported quantity; not a resolved basis</small>
+          </div>
+        </div>
+
+        {% if holdings_performance.imported_price_assets or holdings_performance.stale_saved_price_assets or holdings_performance.assets_needing_price %}
+        <div class="alert alert-warning" role="alert">
+          <strong>Price check needed:</strong>
+          {% if holdings_performance.imported_price_assets %}
+          {{ holdings_performance.imported_price_assets }} asset(s) use the latest imported transaction price, which may not represent today's market.
+          {% endif %}
+          {% if holdings_performance.assets_needing_price %}
+          {{ holdings_performance.assets_needing_price }} asset(s) have no usable USD price.
+          {% endif %}
+          {% if holdings_performance.stale_saved_price_assets %}
+          {{ holdings_performance.stale_saved_price_assets }} asset(s) use a saved price that is not from today.
+          {% endif %}
+          Enter prices manually or use the optional public-price refresh below.
+        </div>
+        {% endif %}
+
+        <div class="gainz-holdings-estimate-list">
+          {% if holdings_performance.balance_scope_note %}<p>{{ holdings_performance.balance_scope_note }}</p>{% endif %}
+          {% for row in holdings_performance.rows %}
+          <section class="gainz-holdings-estimate-row" aria-labelledby="holdings-estimate-{{ row.asset }}">
+            <div class="gainz-holdings-estimate-heading">
+              <div>
+                <span class="gainz-section-kicker">{{ row.declared_quantity_display }} {{ row.asset }} declared</span>
+                <h3 id="holdings-estimate-{{ row.asset }}">{{ row.asset }} holdings estimate</h3>
+              </div>
+              <strong>{{ row.estimated_market_value_display }}</strong>
+            </div>
+            <p class="gainz-holdings-estimate-summary">{{ row.summary }}</p>
+            <div class="gainz-holdings-estimate-metrics">
+              <div><span>USD price used</span><strong>{{ row.current_price_display }}</strong></div>
+              <div><span>Supported quantity</span><strong>{{ row.supported_quantity_display }} {{ row.asset }}</strong></div>
+              <div><span>Supported cost</span><strong>{{ row.supported_basis_display }}</strong></div>
+              <div><span>Unsupported basis quantity</span><strong>{{ row.unsupported_quantity_display }} {{ row.asset }}</strong></div>
+              <div><span>Supported gain/loss</span><strong>{{ row.supported_gain_loss_display }}</strong></div>
+              <div><span>Conservative gain estimate</span><strong>{{ row.conservative_gain_estimate_display }}</strong></div>
+            </div>
+            <p class="gainz-price-source mb-0">
+              <strong>Price source:</strong> {{ row.price_label }} &middot; <strong>As of:</strong> {{ row.price_as_of }}
+            </p>
+          </section>
+          {% endfor %}
+        </div>
+
+        <details class="gainz-advanced-details gainz-price-controls">
+          <summary>Update current USD prices</summary>
+          <div class="gainz-import-detail-body">
+            <div class="gainz-price-control-grid">
+              <form method="POST" action="{{ url_for('export_blueprint.holdings_prices') }}">
+                <input type="hidden" name="guided" value="{{ '1' if request.args.get('guided') else '0' }}">
+                <h3>Enter prices manually</h3>
+                <p>Manual entry keeps Gainz fully offline. Enter the USD price you want used for this status estimate.</p>
+                {% for row in holdings_performance.rows %}
+                <div class="form-group">
+                  <label for="price_{{ row.asset }}">{{ row.asset }} price in USD</label>
+                  <input id="price_{{ row.asset }}" name="price_{{ row.asset }}" class="form-control" type="number" min="0.00000001" step="any" value="{{ row.current_price if row.current_price > 0 else '' }}">
+                </div>
+                {% endfor %}
+                <button class="btn btn-primary" type="submit">Save Price Estimates</button>
+              </form>
+
+              <form method="POST" action="{{ url_for('export_blueprint.refresh_holdings_prices') }}">
+                <input type="hidden" name="guided" value="{{ '1' if request.args.get('guided') else '0' }}">
+                <h3>Optional public-price refresh</h3>
+                <p>
+                  When you confirm, Gainz requests public {{ "ticker" if holdings_performance.declared_asset_count == 1 else "tickers" }} from Coinbase Exchange.
+                  It sends asset symbols such as BTC-USD only. It does not send quantities, source files, transactions, holdings, or tax data.
+                </p>
+                <div class="form-check gainz-network-confirmation">
+                  <input id="network_acknowledged" name="network_acknowledged" class="form-check-input" type="checkbox" value="1" required>
+                  <label class="form-check-label" for="network_acknowledged">I understand this price refresh uses the internet and sends asset symbols only.</label>
+                </div>
+                <button class="btn btn-outline-primary" type="submit">Refresh Public Prices</button>
+              </form>
+            </div>
+          </div>
+        </details>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+<!-- /Current Holdings Performance -->
+
 <!-- Output Location -->
 <div class="row">
   <div class="col-md-12">
@@ -328,12 +481,13 @@
           </div>
           <span class="gainz-status-badge {{ packet_preview.status_class }}">{{ packet_preview.status }}</span>
         </div>
+        {% include 'cpa_review_summary.html' %}
 
         <div class="audit-readiness-grid">
           <div class="audit-readiness-item">
             <span>Copied Files</span>
             <strong>{{ packet_preview.copied_files_count }}</strong>
-            <small>{{ packet_preview.transaction_source_files_count }} transaction source, {{ packet_preview.copied_tax_evidence_count }} tax evidence</small>
+            <small>{{ packet_preview.transaction_source_files_count }} transaction source, {{ packet_preview.copied_tax_evidence_count }} tax evidence; {{ packet_preview.missing_transaction_source_count }} original source files unavailable</small>
           </div>
           <div class="audit-readiness-item">
             <span>Reference Only</span>
@@ -347,7 +501,7 @@
           </div>
           <div class="audit-readiness-item">
             <span>Unresolved Groups</span>
-            <strong>{{ packet_preview.unresolved_blocker_count }}</strong>
+            <strong>{{ packet_preview.unresolved_blocker_group_count }}</strong>
             <small>Blocker groups and warning groups carried into output</small>
           </div>
         </div>

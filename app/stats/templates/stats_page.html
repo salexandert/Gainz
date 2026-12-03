@@ -1,6 +1,6 @@
 {% extends "base_site.html" %}
 
-{% block title %} Stats {% endblock title %}
+{% block title %} Portfolio Review {% endblock title %}
 
 {% block stylesheets %}
   {{ super() }}
@@ -8,103 +8,80 @@
 
 {% block content %}
 
-
-<!-- Page Description and Instructions -->
 <div class="row">
   <div class="col-md-12">
-    <div class="card">
+    <div class="card stats-page-hero-card">
       <div class="card-body">
-        <div id="accordion" role="tablist" aria-multiselectable="true" class="card-collapse">
-          <h4 class="card-title">Stats and Charts</h4>
-          <div class="card card-plain">
-            <div class="card-header" role="tab" id="headingOne">
-              <a data-toggle="collapse" data-parent="#accordion" href="#collapse_1" aria-expanded="true" aria-controls="collapseOne">
-                How to use this page
-                <i class="nc-icon nc-minimal-down"></i>
-              </a>
-            </div>
-            <div id="collapse_1" class="collapse show" role="tabpanel" aria-labelledby="headingOne">
-              <div class="card-body">
-
-                <br><br>
-                <div class="form-group row left align">
-                  <label class="control-label col-md-3 col-sm-3 ">Select a year</label>
-                  <div class="col-md-4 col-sm-4">
-                    <select value="" id='stats_page_year_dropdown' class="form-control">
-
-                      {% for year in years %}
-
-                          <option> {{ year }} </option>
-
-                      {% endfor %}
-
-                    </select>
-                  </div>
-                </div>
-
-
-              </div>
-            </div>
+        <header class="stats-page-hero">
+          <div>
+            <p class="gainz-step-kicker">Portfolio review</p>
+            <h1>Understand your calculated activity</h1>
+            <p>Compare declared holdings with imported records, find the assets that still need attention, and inspect one asset at a time.</p>
           </div>
+          <div class="stats-year-control">
+            <label for="stats_page_year_dropdown">Tax year</label>
+            <select id="stats_page_year_dropdown" class="form-control">
+              {% for year in years %}
+                <option value="{{ year }}">{{ year }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </header>
+
+        <section id="stats_next_action_panel" class="stats-next-action" aria-labelledby="stats_next_action_title">
+          <div>
+            <span>Best next action</span>
+            <h2 id="stats_next_action_title">{{ stats_summary.next_action.title }}</h2>
+            <p id="stats_next_action_detail">{{ stats_summary.next_action.detail }}</p>
+          </div>
+          <a id="stats_next_action_link" class="btn btn-primary" href="{{ stats_summary.next_action.url }}">{{ stats_summary.next_action.label }}</a>
+        </section>
+
+        <div id="stats_summary_band" class="stats-summary-band stats-review-summary">
+          <button type="button" class="stats-summary-item stats-summary-action" data-stats-summary-action="reconciliation">
+            <span>Portfolio status</span>
+            <strong id="stats_summary_reconciliation" class="gainz-status-badge {{ stats_summary.reconciliation_class }}">{{ stats_summary.reconciliation }}</strong>
+          </button>
+          <div class="stats-summary-item">
+            <span>Assets reviewed</span>
+            <strong id="stats_summary_assets_reviewed">{{ stats_summary.verified_assets }} of {{ stats_summary.asset_count }}</strong>
+          </div>
+          <button type="button" class="stats-summary-item stats-summary-action" data-stats-summary-action="assets-needing-holdings">
+            <span>Need declared holdings</span>
+            <strong id="stats_summary_assets_needing_holdings">{{ stats_summary.assets_needing_holdings }}</strong>
+          </button>
+          <button type="button" class="stats-summary-item stats-summary-action" data-stats-summary-action="needs-review">
+            <span>Holdings gaps</span>
+            <strong id="stats_summary_assets_with_mismatches">{{ stats_summary.assets_with_mismatches }}</strong>
+          </button>
+          <button type="button" class="stats-summary-item stats-summary-action" data-stats-summary-action="import-warnings">
+            <span>Import warnings</span>
+            <strong id="stats_summary_import_warnings">{{ stats_summary.import_warnings }}</strong>
+          </button>
+          <button type="button" class="stats-summary-item stats-summary-action" data-stats-summary-action="unlinked-sales">
+            <span>Assets missing basis</span>
+            <strong id="stats_summary_unlinked_sales">{{ stats_summary.unlinked_sales }}</strong>
+          </button>
         </div>
+        <div id="stats_summary_action" class="stats-summary-action-message alert alert-info" role="status" style="display: none;"></div>
       </div>
     </div>
   </div>
 </div>
-<!-- /Page Description and Instructions -->
 
-<div id="stats_summary_band" class="stats-summary-band">
-  <button type="button" class="stats-summary-item stats-summary-action" data-stats-summary-action="reconciliation">
-    <span>Reconciliation</span>
-    <strong id="stats_summary_reconciliation" class="gainz-status-badge {{ stats_summary.reconciliation_class }}">{{ stats_summary.reconciliation }}</strong>
-  </button>
-  <button type="button" class="stats-summary-item stats-summary-action" data-stats-summary-action="assets-needing-holdings">
-    <span>Assets needing holdings</span>
-    <strong id="stats_summary_assets_needing_holdings">{{ stats_summary.assets_needing_holdings }}</strong>
-  </button>
-  <button type="button" class="stats-summary-item stats-summary-action" data-stats-summary-action="needs-review">
-    <span>Needs review</span>
-    <strong id="stats_summary_assets_with_mismatches">{{ stats_summary.assets_with_mismatches }}</strong>
-  </button>
-  <button type="button" class="stats-summary-item stats-summary-action" data-stats-summary-action="import-warnings">
-    <span>Import warnings</span>
-    <strong id="stats_summary_import_warnings">{{ stats_summary.import_warnings }}</strong>
-  </button>
-  <button type="button" class="stats-summary-item stats-summary-action" data-stats-summary-action="unlinked-sales">
-    <span>Unlinked sales</span>
-    <strong id="stats_summary_unlinked_sales">{{ stats_summary.unlinked_sales }}</strong>
-  </button>
-</div>
-<div id="stats_summary_action" class="stats-summary-action-message alert alert-info" role="status" style="display: none;"></div>
-
-<div id="stats_reconciliation_warning" class="alert alert-warning" role="alert" {% if reconciliation_status.is_reconciled %}style="display: none;"{% endif %}>
-  <strong>Not reconciled yet.</strong>
+<div id="stats_reconciliation_warning" class="alert alert-warning stats-page-callout" role="alert" {% if reconciliation_status.is_reconciled %}style="display: none;"{% endif %}>
+  <strong>Calculated results still need review.</strong>
   <span id="stats_reconciliation_warning_text">{{ reconciliation_status.message }}</span>
 </div>
 
-<div id="stats_auto_fix_panel" class="alert alert-info" role="alert" {% if stats_summary.unlinked_sales == 0 %}style="display: none;"{% endif %}>
-  <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center">
+<details id="stats_import_warnings" class="gainz-advanced-details stats-warning-details" {% if stats_summary.import_warnings == 0 %}style="display: none;"{% endif %}>
+  <summary>Review import warning details</summary>
+  <div class="stats-detail-heading">
     <div>
-      <strong>FIFO basis recalculation available.</strong>
-      Gainz uses FIFO automatically when it can. Recalculate when records changed, then review source records and holdings items before using generated reports.
-      <span id="stats_auto_fix_result" class="d-block mt-1"></span>
+      <h2>Source rows needing review</h2>
+      <p>Use the guided Import interview to decide what each source row represents.</p>
     </div>
-    <button id="stats_auto_fix_safe_button" type="button" class="btn btn-sm btn-primary mt-2 mt-md-0">Recalculate FIFO Basis</button>
-  </div>
-</div>
-
-<div id="stats_import_warnings" class="import-warning-workflow alert alert-warning" role="alert" {% if not import_warnings %}style="display: none;"{% endif %}>
-  <div class="d-flex flex-column flex-lg-row justify-content-between align-items-lg-start">
-    <div>
-      <strong>Import warnings need review.</strong>
-      <p class="mb-2">
-        Some imported rows need a source-file decision before generated reports are ready to use.
-      </p>
-    </div>
-    <div class="import-warning-actions">
-      <a class="btn btn-sm btn-outline-primary" href="{{ url_for('import_transactions_blueprint.import_wizard') }}#import_warning_workflow">Open import review</a>
-      <a class="btn btn-sm btn-outline-primary" href="{{ url_for('import_transactions_blueprint.import_wizard') }}#manual-transactions">Add manual rows</a>
-    </div>
+    <a class="btn btn-outline-info" href="{{ url_for('import_transactions_blueprint.import_wizard', guided=1) }}#import_warning_workflow">Open Import Review</a>
   </div>
   <div class="table-responsive">
     <table id="stats_import_warnings_table" class="table table-sm table-striped import-warning-table">
@@ -135,399 +112,199 @@
           <td>{{ warning.quantity }}</td>
           <td>{{ warning.issue }}</td>
           <td>{{ warning.likely_category }}</td>
-          <td>
-            <span class="gainz-status-badge {% if warning.is_resolved %}status-verified{% else %}status-needs-review{% endif %}">
-              {{ warning.review_status }}
-            </span>
-          </td>
+          <td>{{ warning.review_status }}</td>
           <td>{{ warning.decision_label }}{% if warning.review_note %}: {{ warning.review_note }}{% endif %}</td>
           <td>{{ warning.notes }}</td>
-          <td class="import-warning-action">{{ warning.next_action }}</td>
+          <td>{{ warning.next_action }}</td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
-</div>
+</details>
 
-<!-- Holdings Reconciliation -->
 <div class="row">
   <div class="col-md-12">
-    <div class="card">
+    <div class="card stats-asset-review-card">
       <div class="card-body">
-        <div id="accordion" role="tablist" aria-multiselectable="true" class="card-collapse">
-          <h4 class="card-title">Current Holdings Reconciliation</h4>
-          <div class="card card-plain">
-            <div class="card-header" role="tab" id="headingPortfolioHoldings">
-              <a data-toggle="collapse" data-parent="#accordion" href="#collapse_portfolio_holdings_reconciliation" aria-expanded="true" aria-controls="collapse_portfolio_holdings_reconciliation">
-                All Assets
-                <i class="nc-icon nc-minimal-down"></i>
-              </a>
-            </div>
-            <div id="collapse_portfolio_holdings_reconciliation" class="collapse show" role="tabpanel" aria-labelledby="headingPortfolioHoldings">
-              <div class="card-body ">
-                <table id="statspage_all_holdings_reconciliation_datatable" class="table table-striped table-bordered" style="width:100%">
-                  <thead>
-                    <tr>
-                      <th>Asset</th>
-                      <th>Declared Holdings</th>
-                      <th>Calculated Net From Imported Buys/Sells</th>
-                      <th>Imported Net Including Transfers</th>
-                      <th>Available Lot Quantity</th>
-                      <th>Difference vs Declared</th>
-                      <th>Status</th>
-                      <th>Review Guidance</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {% for row in holdings_reconciliation_table_data %}
-                    <tr>
-                      <td>{{ row[0] }}</td>
-                      <td>{{ row[1] }}</td>
-                      <td>{{ row[2] }}</td>
-                      <td>{{ row[3] }}</td>
-                      <td>{{ row[4] }}</td>
-                      <td>{{ row[5] }}</td>
-                      <td>{{ row[6] }}</td>
-                      <td>{{ row[7] }}</td>
-                    </tr>
-                    {% endfor %}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-          <div class="alert alert-info" role="alert">
-            <strong>Need to edit declared holdings?</strong>
-            Use the guided Declare Holdings step to enter or change current holdings.
-            <a class="btn btn-sm btn-outline-primary ml-2" href="{{ url_for('holdings_accounting_blueprint.holdings_accounting', guided=1, mode='declare') }}">Open Declare Holdings</a>
-          </div>
-          <div class="card card-plain">
-            <div class="card-header" role="tab" id="headingSelectedHoldings">
-              <a data-toggle="collapse" data-parent="#accordion" href="#collapse_holdings_reconciliation" aria-expanded="true" aria-controls="collapse_holdings_reconciliation">
-                Selected Asset
-                <i class="nc-icon nc-minimal-down"></i>
-              </a>
-            </div>
-            <div id="collapse_holdings_reconciliation" class="collapse show" role="tabpanel" aria-labelledby="headingSelectedHoldings">
-              <div class="card-body ">
-                <table id="statspage_holdings_reconciliation_datatable" class="table table-striped table-bordered" style="width:100%">
-                  <thead>
-                    <tr>
-                      <th>Description</th>
-                      <th>Value</th>
-                    </tr>
-                  </thead>
-                </table>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
-<!-- Holdings Reconciliation End -->
-
-
-<!-- All Asset Stats Table -->
-<div class="row">
-  <div class="col-md-12">
-    <div class="card">
-      <div class="card-body">
-        <div id="accordion" role="tablist" aria-multiselectable="true" class="card-collapse">
-          <h4 class="card-title">Select an asset</h4>
-          <div class="card card-plain">
-            <div class="card-header" role="tab" id="headingStatsAssets">
-              <a data-toggle="collapse" data-parent="#accordion" href="#collapse_stats_assets" aria-expanded="true" aria-controls="collapse_stats_assets">
-                <i class="nc-icon nc-minimal-down"></i>
-              </a>
-            </div>
-            <div id="collapse_stats_assets" class="collapse show" role="tabpanel" aria-labelledby="headingStatsAssets">
-
-              <!-- Card Body -->
-              <div class="card-body ">
-                <table id="statspage_stats_datatable" class="table table-striped table-bordered" style="width:100%">
-                  <thead>
-                      <tr>
-                        <th>Asset</th>
-                        <th>Quantity Purchased</th>
-                        <th>Quantity Sold</th>
-                        <th>Quantity Sold Unlinked</th>
-                        <th>Quantity Purchased Unlinked</th>
-                        <th>Purchased in USD</th>
-                        <th>Sold in USD</th>
-                        <th>Realized Profit</th>
-                        <th>Holdings</th>
-                      </tr>
-                    </thead>
-
-                  <tbody>
-                    {% for row in stats_table_data %}
-                    <tr>
-                      <td>{{ row['symbol'] }}</td>
-                      <td>{{ row['total_purchased_quantity'] }}</td>
-                      <td>{{ row['total_sold_quantity'] }}</td>
-                      <td>{{ row['total_sold_unlinked_quantity'] }}</td>
-                      <td>{{ row['total_purchased_unlinked_quantity'] }}</td>
-                      <td>{{ row['total_purchased_usd'] }}</td>
-                      <td>{{ row['total_sold_usd']  }}</td>
-                      <td>{{ row.get('profit_loss_total', row.get('total_profit_loss')) }}</td>
-                      <td>{{ row['holdings'] }}</td>
-                    </tr>
-                    {% endfor %}
-                  </tbody>
-                </table>
-              </div>
-              <!-- /Card Body -->
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
-<!-- All Asset Stats Table End -->
-
-<!-- Gainz Chart  -->
-<div class="row">
-  <div class="col-md-12">
-    <div class="card stats-chart-card">
-      <div class="card-body">
-        <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center">
+        <div class="stats-detail-heading">
           <div>
-            <h4 class="card-title">Unrealized Gain/Loss by Current Lot</h4>
-            <p id="gainz_chart_subtitle" class="card-category">Select an asset</p>
+            <p class="gainz-step-kicker">Asset review</p>
+            <h2>Choose one asset to inspect</h2>
+            <p>Start with a row marked Needs Review or Missing Basis. Select a row to open its calculated details below.</p>
           </div>
-          <div class="form-group mb-md-0 stats-spot-control">
-            <label class="col-form-label" for="stats_usd_spot">USD Spot</label>
-            <input id="stats_usd_spot" class="form-control" type="text" name="number" number="true" />
+          <div class="stats-heading-actions">
+            <a class="btn btn-outline-info" href="{{ url_for('holdings_accounting_blueprint.holdings_accounting', guided=1, mode='declare') }}">Edit Declared Holdings</a>
+            <a class="btn btn-outline-info" href="{{ url_for('model_blueprint.index') }}">Model a Potential Sale</a>
           </div>
         </div>
-        <div id="gainz_chart_empty_state" class="alert alert-info mt-3" role="alert">
-          Select an asset to view current-lot unrealized gain or loss.
-        </div>
-        <div class="stats-chart-frame">
-          <canvas id="gainzChart"></canvas>
+
+        <div class="table-responsive">
+          <table id="statspage_all_holdings_reconciliation_datatable" class="table table-striped table-bordered stats-review-table" style="width:100%">
+            <thead>
+              <tr>
+                <th>Asset</th>
+                <th>Declared holdings</th>
+                <th>Difference vs declared</th>
+                <th>Status</th>
+                <th>What to review</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in holdings_reconciliation_table_data %}
+              <tr>
+                <td>{{ row[0] }}</td>
+                <td>{{ row[1] }}</td>
+                <td>{{ row[5] }}</td>
+                <td>{{ row[6] }}</td>
+                <td>{{ row[7] }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>
   </div>
 </div>
-<!-- /Gainz Chart  -->
 
-<!-- Detailed Stats  -->
-<div class="row">
+<div id="stats_selected_asset_workspace" class="row" style="display: none;">
   <div class="col-md-12">
-    <div class="card">
+    <div class="card stats-selected-asset-card">
       <div class="card-body">
-        <div id="accordion" role="tablist" aria-multiselectable="true" class="card-collapse">
-          <h4 class="card-title">Detailed Stats</h4>
-          <div class="card card-plain">
-            <div class="card-header" role="tab" id="headingOne">
-              <a data-toggle="collapse" data-parent="#accordion" href="#collapse_3" aria-expanded="true" aria-controls="collapseOne">
-                <i class="nc-icon nc-minimal-down"></i>
-              </a>
-            </div>
-            <div id="collapse_3" class="collapse show" role="tabpanel" aria-labelledby="headingOne">
+        <div class="stats-detail-heading">
+          <div>
+            <p class="gainz-step-kicker">Selected asset</p>
+            <h2 id="stats_selected_asset_title">Asset review</h2>
+            <p id="stats_selected_asset_subtitle">Review declared holdings, supported lots, and estimated current-lot performance.</p>
+          </div>
+          <a class="btn btn-primary" href="{{ url_for('model_blueprint.index') }}">Model a Sale</a>
+        </div>
 
-              <!-- Card Body -->
-              <div class="card-body ">
-                <table id="statspage_detailed_datatable" class="table table-striped table-bordered" style="width:100%">
-                  <thead>
-                      <tr>
-                        <th>Description</th>
-                        <th>Value</th>
-                      </tr>
-                    </thead>
-                </table>
+        <div class="stats-selected-grid">
+          <section class="stats-selected-summary" aria-labelledby="stats_selected_summary_heading">
+            <h3 id="stats_selected_summary_heading">Reconciliation summary</h3>
+            <table id="statspage_holdings_reconciliation_datatable" class="table table-striped table-bordered" style="width:100%">
+              <thead>
+                <tr>
+                  <th>Description</th>
+                  <th>Value</th>
+                </tr>
+              </thead>
+            </table>
+          </section>
+
+          <section class="stats-chart-panel" aria-labelledby="stats_chart_heading">
+            <div class="stats-chart-heading">
+              <div>
+                <h3 id="stats_chart_heading">Current-lot performance estimate</h3>
+                <p id="gainz_chart_subtitle">Select an asset</p>
               </div>
-              <!-- /Card Body -->
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
-<!--Detailed Stats End -->
-
-<!-- Current Holdings Lots -->
-<div class="row">
-  <div class="col-md-12">
-    <div class="card">
-      <div class="card-body">
-        <div id="accordion" role="tablist" aria-multiselectable="true" class="card-collapse">
-          <h4 class="card-title">Current Holdings Lots</h4>
-          <div class="card card-plain">
-            <div class="card-header" role="tab" id="headingOne">
-              <a data-toggle="collapse" data-parent="#accordion" href="#collapse_holdings_lots" aria-expanded="true" aria-controls="collapseOne">
-                <i class="nc-icon nc-minimal-down"></i>
-              </a>
-            </div>
-            <div id="collapse_holdings_lots" class="collapse show" role="tabpanel" aria-labelledby="headingOne">
-              <div class="card-body ">
-                <table id="statspage_holdings_lots_datatable" class="table table-striped table-bordered" style="width:100%">
-                  <thead>
-                    <tr>
-                      <th>Asset</th>
-                      <th>Type</th>
-                      <th>Date Acquired</th>
-                      <th>Estimated Held Quantity</th>
-                      <th>Original Quantity</th>
-                      <th>USD Spot</th>
-                      <th>Estimated Basis</th>
-                      <th>Original Basis</th>
-                      <th>Source</th>
-                    </tr>
-                  </thead>
-                </table>
+              <div class="form-group stats-spot-control">
+                <label for="stats_usd_spot">USD price per unit</label>
+                <input id="stats_usd_spot" class="form-control" type="text" name="number" number="true" />
               </div>
             </div>
-          </div>
+            <div id="gainz_chart_empty_state" class="alert alert-info" role="alert">Select an asset to view current-lot unrealized gain or loss.</div>
+            <div class="stats-chart-frame">
+              <canvas id="gainzChart"></canvas>
+            </div>
+          </section>
         </div>
+
+        <details id="stats_selected_advanced_details" class="gainz-advanced-details stats-selected-advanced">
+          <summary>Show selected asset calculation details</summary>
+
+          <section class="stats-advanced-section">
+            <h3>Detailed totals</h3>
+            <div class="table-responsive">
+              <table id="statspage_detailed_datatable" class="table table-striped table-bordered" style="width:100%">
+                <thead><tr><th>Description</th><th>Value</th></tr></thead>
+              </table>
+            </div>
+          </section>
+
+          <section class="stats-advanced-section">
+            <h3>Current acquisition lots</h3>
+            <div class="table-responsive">
+              <table id="statspage_holdings_lots_datatable" class="table table-striped table-bordered" style="width:100%">
+                <thead>
+                  <tr>
+                    <th>Asset</th><th>Type</th><th>Date acquired</th><th>Estimated held quantity</th><th>Original quantity</th><th>USD price</th><th>Estimated basis</th><th>Original basis</th><th>Source</th>
+                  </tr>
+                </thead>
+              </table>
+            </div>
+          </section>
+
+          <section id="collapse_sales" class="stats-advanced-section">
+            <h3>Sales report</h3>
+            <div class="table-responsive">
+              <table id="statspage_sells_datatable" class="table table-striped table-bordered" style="width:100%">
+                <thead>
+                  <tr><th>Description</th><th>Date acquired</th><th>Date sold or disposed</th><th>Proceeds after fees</th><th>Cost basis including fees</th><th>Gain/loss</th><th>Source</th></tr>
+                </thead>
+              </table>
+            </div>
+          </section>
+
+          <section id="collapse_8949_short" class="stats-advanced-section">
+            <h3>Form 8949-style rows: short-term</h3>
+            <div class="table-responsive">
+              <table id="s8949_table" class="table table-striped table-bordered" style="width:100%">
+                <thead>
+                  <tr><th>Description</th><th>Date acquired</th><th>Date sold or disposed</th><th>Proceeds after fees</th><th>Cost basis including fees</th><th>Gain/loss</th><th>Source</th></tr>
+                </thead>
+              </table>
+            </div>
+          </section>
+
+          <section id="collapse_8949_long" class="stats-advanced-section">
+            <h3>Form 8949-style rows: long-term</h3>
+            <div class="table-responsive">
+              <table id="l8949_table" class="table table-striped table-bordered" style="width:100%">
+                <thead>
+                  <tr><th>Description</th><th>Date acquired</th><th>Date sold or disposed</th><th>Proceeds after fees</th><th>Cost basis including fees</th><th>Gain/loss</th><th>Source</th></tr>
+                </thead>
+              </table>
+            </div>
+          </section>
+        </details>
       </div>
     </div>
   </div>
 </div>
-<!-- Current Holdings Lots End -->
 
-<!-- Sales Table -->
-<div class="row">
-  <div class="col-md-12">
-    <div class="card">
-      <div class="card-body">
-        <div id="accordion" role="tablist" aria-multiselectable="true" class="card-collapse">
-          <h4 class="card-title">Sales</h4>
-          <div class="card card-plain">
-            <div class="card-header" role="tab" id="headingSales">
-              <a data-toggle="collapse" data-parent="#accordion" href="#collapse_sales" aria-expanded="false" aria-controls="collapse_sales">
-                <i class="nc-icon nc-minimal-down"></i>
-              </a>
-            </div>
-            <div id="collapse_sales" class="collapse" role="tabpanel" aria-labelledby="headingSales">
-
-              <!-- Card Body -->
-              <div class="card-body ">
-                <table id="statspage_sells_datatable" class="table table-striped table-bordered" style="width:100%">
-                  <thead>
-
-                      <tr>
-                        <th>Description</th>
-                        <th>Date Acquired</th>
-                        <th>Date sold or disposed of</th>
-                        <th>Proceeds. Sale - Fees</th>
-                        <th>Cost or other basis. Buy(s) + Fees</th>
-                        <th>Gain/Loss</th>
-                        <th>Source</th>
-                      </tr>
-                    </thead>
-
-                </table>
-              </div>
-              <!-- /Card Body -->
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
+<details id="stats_transaction_totals_details" class="gainz-advanced-details stats-portfolio-advanced">
+  <summary>Advanced: show transaction totals by asset</summary>
+  <p>These are the raw aggregate totals behind the portfolio review. They are provided for detailed verification.</p>
+  <div class="table-responsive">
+    <table id="statspage_stats_datatable" class="table table-striped table-bordered" style="width:100%">
+      <thead>
+        <tr>
+          <th>Asset</th><th>Quantity purchased</th><th>Quantity sold</th><th>Quantity sold unlinked</th><th>Quantity purchased unlinked</th><th>Purchased in USD</th><th>Sold in USD</th><th>Realized profit</th><th>Holdings</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in stats_table_data %}
+        <tr>
+          <td>{{ row['symbol'] }}</td><td>{{ row['total_purchased_quantity'] }}</td><td>{{ row['total_sold_quantity'] }}</td><td>{{ row['total_sold_unlinked_quantity'] }}</td><td>{{ row['total_purchased_unlinked_quantity'] }}</td><td>{{ row['total_purchased_usd'] }}</td><td>{{ row['total_sold_usd'] }}</td><td>{{ row.get('profit_loss_total', row.get('total_profit_loss')) }}</td><td>{{ row['holdings'] }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
   </div>
-</div>
-<!-- Sales Table -->
+</details>
 
-
-<!-- 8949 Short Table -->
-<div class="row">
-  <div class="col-md-12">
-    <div class="card">
-      <div class="card-body">
-        <div id="accordion" role="tablist" aria-multiselectable="true" class="card-collapse">
-          <h4 class="card-title">8949 Short</h4>
-          <div class="card card-plain">
-            <div class="card-header" role="tab" id="heading8949Short">
-              <a data-toggle="collapse" data-parent="#accordion" href="#collapse_8949_short" aria-expanded="false" aria-controls="collapse_8949_short">
-                <i class="nc-icon nc-minimal-down"></i>
-              </a>
-            </div>
-            <div id="collapse_8949_short" class="collapse" role="tabpanel" aria-labelledby="heading8949Short">
-
-              <!-- Card Body -->
-              <div class="card-body ">
-                <table id="s8949_table" class="table table-striped table-bordered" style="width:100%">
-                  <thead>
-                      <tr>
-                        <th>Description</th>
-                        <th>Date Acquired</th>
-                        <th>Date sold or disposed of</th>
-                        <th>Proceeds. Sale - Fees</th>
-                        <th>Cost or other basis. Buy(s) + Fees</th>
-                        <th>Gain/Loss</th>
-                        <th>Source</th>
-                      </tr>
-                    </thead>
-
-                </table>
-              </div>
-              <!-- /Card Body -->
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
-<!-- 8949 Short Table -->
-
-
-<!-- 8949 Long Table -->
-<div class="row">
-  <div class="col-md-12">
-    <div class="card">
-      <div class="card-body">
-        <div id="accordion" role="tablist" aria-multiselectable="true" class="card-collapse">
-          <h4 class="card-title">8949 Long</h4>
-          <div class="card card-plain">
-            <div class="card-header" role="tab" id="heading8949Long">
-              <a data-toggle="collapse" data-parent="#accordion" href="#collapse_8949_long" aria-expanded="false" aria-controls="collapse_8949_long">
-                <i class="nc-icon nc-minimal-down"></i>
-              </a>
-            </div>
-            <div id="collapse_8949_long" class="collapse" role="tabpanel" aria-labelledby="heading8949Long">
-
-              <!-- Card Body -->
-              <div class="card-body ">
-                <table id="l8949_table" class="table table-striped table-bordered" style="width:100%">
-                  <thead>
-                      <tr>
-                        <th>Description</th>
-                        <th>Date Acquired</th>
-                        <th>Date sold or disposed of</th>
-                        <th>Proceeds. Sale - Fees</th>
-                        <th>Cost or other basis. Buy(s) + Fees</th>
-                        <th>Gain/Loss</th>
-                        <th>Source</th>
-                      </tr>
-                    </thead>
-
-                </table>
-              </div>
-              <!-- /Card Body -->
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
-<!-- 8949 Long Table -->
-
-
+<details id="stats_auto_fix_panel" class="gainz-advanced-details stats-portfolio-advanced" {% if stats_summary.unlinked_sales == 0 %}style="display: none;"{% endif %}>
+  <summary>Advanced: recalculate FIFO after record changes</summary>
+  <p>Gainz applies FIFO automatically after imports and edits. Use this only to rerun the calculation after a source or record change.</p>
+  <button id="stats_auto_fix_safe_button" type="button" class="btn btn-outline-info">Recalculate FIFO Basis</button>
+  <span id="stats_auto_fix_result" class="d-block mt-2" role="status"></span>
+</details>
 
 {% endblock content %}
 
 {% block javascripts %}
   {{ super()}}
 {% endblock javascripts %}
-
-
-

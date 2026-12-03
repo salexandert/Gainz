@@ -1,0 +1,154 @@
+{% extends "base_site.html" %}
+
+{% block title %}Resolve Gaps{% endblock %}
+
+{% macro resolution_hidden_fields(item) -%}
+  {% for field in ['event_classification', 'resolution_status', 'proceeds_method', 'proceeds_value', 'basis_method', 'basis_value', 'acquisition_date_method', 'acquisition_date', 'evidence_reference', 'reviewer_name', 'reviewer_role', 'direction_date', 'direction_entered_by', 'reviewer_credential', 'reviewer_jurisdiction', 'assumption_disclosure'] %}
+  <input type="hidden" name="{{ field }}" value="{{ item[field] or '' }}">
+  {% endfor %}
+  {% if item.professional_attestation %}<input type="hidden" name="professional_attestation" value="yes">{% endif %}
+{%- endmacro %}
+
+{% block content %}
+<section class="gainz-interview" aria-labelledby="gap-question">
+  {% if request.args.get('saved') == '1' %}<div class="gainz-inline-success" role="status">Decision saved locally.{% if item %} Review the next question below.{% else %} All guided items now have a recorded outcome; draft limitations remain visible.{% endif %}</div>{% endif %}
+  {% if request.args.get('prerequisite') == 'records_unknown' %}<div class="gainz-inline-note" role="status">First choose <strong>I do not know yet</strong> or send the gap to your tax professional. Gainz reveals conservative treatment only after the missing records are explicitly documented.</div>{% endif %}
+  {% if save_error %}<div class="gainz-inline-error" role="alert" tabindex="-1" data-focus-on-load><strong>Decision not saved.</strong> {{ save_error }}</div>{% endif %}
+
+  {% if item %}
+  <header class="gainz-interview-heading">
+    <p class="gainz-question-count">{{ unreviewed_count }} item{% if unreviewed_count != 1 %}s{% endif %} awaiting a decision &middot; {{ deferred_count }} documented for follow-up</p>
+    <h1 id="gap-question">{{ item.review_title }}</h1>
+    <p>{{ item.why_it_matters }}</p>
+  </header>
+
+  <div class="gainz-gap-evidence" aria-label="Minimum evidence for this gap">
+    {% if item.asset %}<div><span>Asset</span><strong>{{ item.asset }}</strong></div>{% endif %}
+    {% if item.date %}<div><span>Event date</span><strong>{{ item.date }}</strong></div>{% endif %}
+    {% if item.quantity %}<div><span>Unresolved quantity</span><strong>{{ item.quantity }} {{ item.asset }}</strong></div>{% endif %}
+    {% if item.sale_split %}<div><span>Supported quantity</span><strong>{{ '%.8f'|format(item.sale_split.supported_quantity) }} {{ item.asset }}</strong></div><div><span>Allocated net proceeds</span><strong>${{ '%.2f'|format(item.sale_split.unresolved_proceeds) }}</strong></div>{% endif %}
+    {% if item.source_file %}<div><span>Source</span><strong>{{ item.source_file }}</strong></div>{% endif %}
+  </div>
+
+  {% if item.holdings_comparison %}
+  <div class="gainz-inline-note">
+    <p>You declared {{ item.holdings_comparison.declared }} {{ item.asset }}{% if item.holdings_comparison.balance_cutoff %} on {{ item.holdings_comparison.balance_cutoff }}{% endif %}. Imported buy/sell records calculate {{ item.holdings_comparison.calculated }} {{ item.asset }}, a difference of {{ item.holdings_comparison.difference }} {{ item.asset }}.</p>
+    {% if item.holdings_comparison.has_missing_basis %}<p>Some sales also lack earlier acquisition records. Finding those records may explain this difference; a holdings gap alone is not evidence of another sale.</p>{% endif %}
+  </div>
+  {% endif %}
+
+  {% if item.review_summary or item.sale_split or item.tax_cross_check %}
+  <details class="gainz-interview-details">
+    <summary>View source and calculation details</summary>
+    <div class="gainz-details-body">
+      {% if item.suspected_issue %}<p><strong>Issue:</strong> {{ item.suspected_issue }}</p>{% endif %}
+      {% if item.review_summary %}<dl class="gainz-definition-list">{% for detail in item.review_summary %}<div><dt>{{ detail.label }}</dt><dd>{{ detail.value }}</dd></div>{% endfor %}</dl>{% endif %}
+      {% if item.sale_split %}<p>Full imported sale: {{ '%.8f'|format(item.sale_split.full_quantity) }} {{ item.asset }}, ${{ '%.2f'|format(item.sale_split.full_net) }} net proceeds after ${{ '%.2f'|format(item.sale_split.full_fee) }} fee. Supported basis: ${{ '%.2f'|format(item.sale_split.supported_basis) }}.</p>{% endif %}
+      {% if item.tax_cross_check %}
+      <h3>{{ item.tax_cross_check.headline }}</h3>
+      <p>{{ item.tax_cross_check.guidance }}</p>
+      <dl class="gainz-definition-list">
+        <div><dt>Gainz calculated proceeds</dt><dd>{{ item.tax_cross_check.calculated_proceeds_display }}</dd></div>
+        <div><dt>Filed proceeds</dt><dd>{{ item.tax_cross_check.reported_proceeds_display }}</dd></div>
+        <div><dt>Filed tax/payment evidence</dt><dd>{{ item.tax_cross_check.tax_paid_display }}</dd></div>
+      </dl>
+      <p><small>This is comparison evidence only. Filed totals do not replace missing source records or prove acquisition basis.</small></p>
+      {% endif %}
+    </div>
+  </details>
+  {% endif %}
+
+  {% if resolution_preview %}
+  <form class="gainz-question-panel" method="POST" action="{{ url_for('export_blueprint.review_queue_save') }}" data-impact-interview>
+    <input type="hidden" name="guided" value="1"><input type="hidden" name="item_id" value="{{ item.item_id }}"><input type="hidden" name="decision" value="{{ selected_decision }}"><input type="hidden" name="preview_required" value="yes">
+    {{ resolution_hidden_fields(item) }}
+    <input type="hidden" name="note" value="{{ item.review_note or '' }}">
+    <input type="hidden" name="cpa_question" value="{{ item.cpa_question or '' }}">
+    <div data-impact-step="7">
+      <p class="gainz-question-count">Professional direction 7 of 8</p>
+      <h2>Review the exact calculation impact</h2>
+      <p>{{ resolution_preview.decision_label }} for {{ resolution_preview.quantity }} {{ resolution_preview.asset }}.</p>
+      <dl class="gainz-impact-receipt">
+        <div><dt>Proceeds</dt><dd>${{ '%.2f'|format(resolution_preview.before_proceeds) }} before; ${{ '%.2f'|format(resolution_preview.after_proceeds) }} after</dd></div>
+        <div><dt>Cost basis</dt><dd>${{ '%.2f'|format(resolution_preview.before_basis) }} before; ${{ '%.2f'|format(resolution_preview.after_basis) }} after</dd></div>
+        <div><dt>Gain or loss</dt><dd>${{ '%.2f'|format(resolution_preview.before_gain_loss) }} before; ${{ '%.2f'|format(resolution_preview.after_gain_loss) }} after</dd></div>
+        <div><dt>Source economics</dt><dd>${{ '%.2f'|format(resolution_preview.source_gross) }} gross minus ${{ '%.2f'|format(resolution_preview.source_fee) }} fee</dd></div>
+      </dl>
+      <div class="gainz-sticky-actions"><button class="btn btn-link" type="submit" name="workflow_action" value="configure" formnovalidate>Back</button><button class="btn btn-primary" type="button" data-impact-next>Continue to attestation</button></div>
+    </div>
+    <div data-impact-step="8" hidden>
+      <p class="gainz-question-count">Professional direction 8 of 8</p>
+      <h2>Confirm the recorded direction</h2>
+      <p>Gainz will apply the reviewed calculation change and preserve a reversible before-and-after receipt in the work order and packet.</p>
+      <label class="gainz-network-consent" for="guided_preview_confirmed"><input id="guided_preview_confirmed" class="gainz-native-checkbox" type="checkbox" name="preview_confirmed" value="yes" required><span>I reviewed the before-and-after receipt and want Gainz to apply the recorded professional direction.</span></label>
+      <div class="gainz-sticky-actions"><button class="btn btn-link" type="button" data-impact-back>Back</button><button class="btn btn-primary" type="submit" name="workflow_action" value="apply">Apply confirmed treatment</button></div>
+    </div>
+  </form>
+
+  {% elif selected_decision in ['resolved', 'conservative_max_gain', 'classify_documented_disposal', 'keep_owner_transfer', 'zero_basis_cpa_review'] %}
+  <form class="gainz-question-panel gainz-professional-interview" method="POST" action="{{ url_for('export_blueprint.review_queue_save') }}" data-professional-interview data-choice-url="{{ url_for('export_blueprint.review_queue', guided=1, item_id=item.item_id) }}">
+    <input type="hidden" name="guided" value="1"><input type="hidden" name="item_id" value="{{ item.item_id }}"><input type="hidden" name="decision" value="{{ selected_decision }}">
+    <p class="gainz-question-why"><strong>Selected treatment:</strong> {{ selected_decision_label }}. Gainz will not change calculations until every required fact is recorded and you review the exact impact.</p>
+
+    <div data-professional-step="1">
+      <p class="gainz-question-count">Professional direction 1 of 6</p><h2>What happened in this event?</h2>
+      <div class="form-group"><label for="guided_event_classification">Event treatment</label><select id="guided_event_classification" name="event_classification" class="form-control" required>{% for option in cpa_resolution_choices.event_classifications %}<option value="{{ option.value }}" {% if item.event_classification == option.value %}selected{% endif %}>{{ option.label }}</option>{% endfor %}</select></div>
+    </div>
+    <div data-professional-step="2" hidden>
+      <p class="gainz-question-count">Professional direction 2 of 6</p><h2>How were proceeds determined?</h2>
+      <div class="form-group"><label for="guided_proceeds_method">Proceeds method</label><select id="guided_proceeds_method" name="proceeds_method" class="form-control" required>{% for option in cpa_resolution_choices.proceeds_methods %}<option value="{{ option.value }}" {% if item.proceeds_method == option.value %}selected{% endif %}>{{ option.label }}</option>{% endfor %}</select></div>
+      <div class="form-group"><label for="guided_proceeds_value">Proceeds for the unresolved quantity in USD</label><input id="guided_proceeds_value" name="proceeds_value" type="number" min="0" step="0.01" class="form-control" value="{{ item.proceeds_value }}" required><small>{{ item.proceeds_allocation_explanation }}</small></div>
+    </div>
+    <div data-professional-step="3" hidden>
+      <p class="gainz-question-count">Professional direction 3 of 6</p><h2>How should the unsupported basis be treated?</h2>
+      <div class="form-group"><label for="guided_basis_method">Basis method</label><select id="guided_basis_method" name="basis_method" class="form-control" required>{% for option in cpa_resolution_choices.basis_methods %}<option value="{{ option.value }}" {% if item.basis_method == option.value %}selected{% endif %}>{{ option.label }}</option>{% endfor %}</select></div>
+      <div class="form-group"><label for="guided_basis_value">Adjusted basis in USD</label><input id="guided_basis_value" name="basis_value" type="number" min="0" step="0.01" class="form-control" value="{{ item.basis_value }}"><small>Disposition-date market value is not acquisition basis.</small></div>
+    </div>
+    <div data-professional-step="4" hidden>
+      <p class="gainz-question-count">Professional direction 4 of 6</p><h2>What holding-period treatment applies?</h2>
+      <div class="form-group"><label for="guided_acquisition_method">Acquisition-date method</label><select id="guided_acquisition_method" name="acquisition_date_method" class="form-control" required>{% for option in cpa_resolution_choices.acquisition_date_methods %}<option value="{{ option.value }}" {% if item.acquisition_date_method == option.value %}selected{% endif %}>{{ option.label }}</option>{% endfor %}</select></div>
+      <div class="form-group"><label for="guided_acquisition_date">Supported acquisition date, when known</label><input id="guided_acquisition_date" name="acquisition_date" type="date" class="form-control" value="{{ item.acquisition_date }}"></div>
+    </div>
+    <div data-professional-step="5" hidden>
+      <p class="gainz-question-count">Professional direction 5 of 6</p><h2>What evidence supports the direction?</h2>
+      <div class="form-group"><label for="guided_evidence_reference">Evidence or workpaper reference</label><input id="guided_evidence_reference" name="evidence_reference" type="text" class="form-control" value="{{ item.evidence_reference }}" required></div>
+      <div class="form-group"><label for="guided_resolution_note">Optional memory or research note</label><textarea id="guided_resolution_note" name="note" class="form-control" rows="3">{{ item.review_note }}</textarea></div>
+    </div>
+    <div data-professional-step="6" hidden>
+      <p class="gainz-question-count">Professional direction 6 of 6</p><h2>Who directed this filing treatment?</h2>
+      <input type="hidden" name="resolution_status" value="cpa_reviewed_position"><input type="hidden" name="assumption_disclosure" value="{{ item.assumption_disclosure }}">
+      <div class="gainz-inline-form-grid"><div class="form-group"><label for="guided_reviewer_name">Professional name</label><input id="guided_reviewer_name" name="reviewer_name" type="text" class="form-control" value="{{ item.reviewer_name }}" required></div><div class="form-group"><label for="guided_reviewer_role">Role</label><select id="guided_reviewer_role" name="reviewer_role" class="form-control" required>{% for option in cpa_resolution_choices.reviewer_roles %}<option value="{{ option.value }}" {% if item.reviewer_role == option.value %}selected{% endif %}>{{ option.label }}</option>{% endfor %}</select></div><div class="form-group"><label for="guided_direction_date">Direction date</label><input id="guided_direction_date" name="direction_date" type="date" class="form-control" value="{{ item.direction_date }}" required></div><div class="form-group"><label for="guided_entered_by">Entered by</label><input id="guided_entered_by" name="direction_entered_by" type="text" class="form-control" value="{{ item.direction_entered_by }}" required></div></div>
+      <details class="gainz-interview-details"><summary>Optional credential details</summary><div class="gainz-details-body gainz-inline-form-grid"><div class="form-group"><label for="guided_credential">Credential stated by user</label><input id="guided_credential" name="reviewer_credential" type="text" class="form-control" value="{{ item.reviewer_credential }}"></div><div class="form-group"><label for="guided_jurisdiction">Jurisdiction stated by user</label><input id="guided_jurisdiction" name="reviewer_jurisdiction" type="text" class="form-control" value="{{ item.reviewer_jurisdiction }}"></div></div></details>
+      <label class="gainz-network-consent" for="guided_professional_attestation"><input id="guided_professional_attestation" class="gainz-native-checkbox" type="checkbox" name="professional_attestation" value="yes" {% if item.professional_attestation %}checked{% endif %} required><span>I am recording the named professional's direction. Gainz does not verify identity or credentials, and any conservative assumption may overstate tax.</span></label>
+    </div>
+    <p class="gainz-inline-error" role="alert" data-professional-error hidden></p>
+    <div class="gainz-sticky-actions"><button class="btn btn-link" type="button" data-professional-back>Back</button><button class="btn btn-primary" type="button" data-professional-next>Continue</button><button class="btn btn-primary" type="submit" name="workflow_action" value="preview" data-professional-preview hidden>Review calculation impact</button></div>
+  </form>
+
+  {% elif selected_decision %}
+  <form class="gainz-question-panel" method="POST" action="{{ url_for('export_blueprint.review_queue_save') }}">
+    <input type="hidden" name="guided" value="1"><input type="hidden" name="item_id" value="{{ item.item_id }}"><input type="hidden" name="decision" value="{{ selected_decision }}">
+    <h2>Record this outcome?</h2><p><strong>{{ selected_decision_label }}</strong> will be saved in the work order and packet status. It does not silently create basis, proceeds, or a filing-ready result.</p>
+    {% if selected_decision in ['fork_airdrop_basis', 'already_in_filed_totals'] %}<div class="form-group"><label for="guided_support_reference">Supporting evidence reference</label><input id="guided_support_reference" name="evidence_reference" type="text" class="form-control" value="{{ item.evidence_reference }}" required></div>{% endif %}
+    <div class="form-group"><label for="guided_gap_note">Optional note</label><textarea id="guided_gap_note" name="note" class="form-control" rows="3">{{ item.review_note }}</textarea></div>
+    {% if selected_decision == 'needs_research' and item.blocker_type == 'Missing acquisition basis' %}<details class="gainz-interview-details"><summary>Records truly cannot be found</summary><div class="gainz-details-body"><p>A conservative $0-basis scenario is available only after a tax professional directs the treatment. Gainz will show the exact before-and-after calculation before applying it.</p><a class="btn btn-outline-warning" href="{{ url_for('export_blueprint.review_queue', guided=1, item_id=item.item_id, decision='conservative_max_gain') }}">Record professional direction</a></div></details>{% endif %}
+    <div class="gainz-sticky-actions"><a class="btn btn-link" href="{{ url_for('export_blueprint.review_queue', guided=1, item_id=item.item_id) }}">Back</a><button class="btn btn-primary" type="submit" name="workflow_action" value="apply">Record outcome and continue</button></div>
+  </form>
+
+  {% else %}
+  <form class="gainz-question-panel" method="POST" action="{{ url_for('export_blueprint.review_queue_save') }}">
+    <input type="hidden" name="guided" value="1"><input type="hidden" name="item_id" value="{{ item.item_id }}">
+    <h2>{{ item.review_question }}</h2>
+    <fieldset class="gainz-choice-list"><legend class="sr-only">Choose a supported outcome</legend>{% for choice in choices %}{% if choice.value not in ['conservative_max_gain', 'resolved', 'zero_basis_cpa_review'] %}<label class="gainz-choice-option"><input type="radio" name="decision" value="{{ choice.value }}" required><span><strong>{{ choice.label }}</strong></span></label>{% endif %}{% endfor %}</fieldset>
+    <details class="gainz-interview-details"><summary>Why Gainz is asking</summary><div class="gainz-details-body"><p>{{ item.why_it_matters }}</p>{% if item.professional_review_options %}<ul>{% for option in item.professional_review_options %}<li><strong>{{ option[0] }}</strong>: {{ option[1] }}</li>{% endfor %}</ul>{% endif %}</div></details>
+    <div class="gainz-sticky-actions"><a class="btn btn-link" href="{{ url_for('holdings_accounting_blueprint.holdings_accounting', guided=1, mode='declare') }}">Back</a><button class="btn btn-primary" type="submit" name="workflow_action" value="configure">Save and continue</button></div>
+  </form>
+  {% endif %}
+
+  <p class="gainz-expert-link"><a href="{{ url_for('export_blueprint.review_queue', expert=1, item_id=item.item_id) }}">Open Expert resolution tools</a></p>
+  {% else %}
+  <header class="gainz-interview-heading"><p class="gainz-question-count">Stage 3: Resolve Gaps</p><h1 id="gap-question">Gap decisions are complete</h1><p>Every guided reconciliation item has a recorded outcome. Items marked for research or professional review remain visible draft limitations.</p></header>
+  <div class="gainz-question-panel"><div class="gainz-sticky-actions"><a class="btn btn-link" href="{{ url_for('holdings_accounting_blueprint.holdings_accounting', guided=1, mode='declare') }}">Back</a><a class="btn btn-primary" href="{{ url_for('tax_filing_review_blueprint.index', guided=1) }}">Continue to Tax Evidence</a></div></div>
+  {% endif %}
+</section>
+{% endblock %}

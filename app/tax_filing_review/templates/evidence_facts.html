@@ -1,0 +1,75 @@
+{% extends 'base_site.html' %}
+{% block content %}
+{% set checking_details = request.args.get('review_detection') == '1' %}
+{% set back_url = return_to or url_for('tax_filing_review_blueprint.index', guided=1 if guided else 0) %}
+<section class="gainz-interview" aria-labelledby="fact-question">
+  <h1 id="fact-question">{{ 'Are these document details correct?' if checking_details else 'What does this document establish?' }}</h1>
+  <p>{{ document.evidence_label }}.</p>
+  {% if not checking_details %}<p>Record only facts you checked. Numeric facts do not automatically replace filed totals or represent crypto-specific tax paid.</p>{% endif %}
+  {% if saved %}<p class="alert alert-success" role="status">Fact saved in revision {{ revision }}. Add another fact or year supported by this document.</p>{% endif %}
+  {% if error %}<p class="alert alert-danger" role="alert">{{ error }}</p>{% endif %}
+  {% if detection_saved %}<p class="alert alert-success" role="status">Document details saved. No filed totals or facts were changed.</p>{% endif %}
+  {% if detection_available %}
+  <details class="gainz-interview-details"{% if checking_details %} open{% endif %}>
+    <summary>Review detected year and document type{% if detection_current %} (checked){% endif %}</summary>
+    <div class="gainz-details-body">
+      {% if document.detection_reviewed_at and not detection_current %}<p role="status">The source has changed since these details were checked.</p>{% endif %}
+      <dl>
+        <dt>Year clues</dt><dd>{{ detected_years|join(', ') if detected_years else 'No clear year found' }}</dd>
+        <dt>Type suggested by filename</dt><dd>{{ detected_type_label }}</dd>
+      </dl>
+      <form method="post" data-save-once>
+        <input type="hidden" name="action" value="review_detection">
+        <label for="detection-year">Tax year on the document (leave blank if unknown or multiple)</label>
+        <input id="detection-year" name="detected_year" type="number" min="2009" max="2100" class="form-control" value="{{ values.get('detected_year', document.year or '') }}">
+        <label for="detection-type">Document type</label>
+        {% set current_type = document.evidence_type if document.evidence_type in dict(detection_types) else 'other' %}
+        <select id="detection-type" name="detected_type" class="form-control">{% for value, label in detection_types %}<option value="{{ value }}"{% if values.get('detected_type', current_type) == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+        <button type="submit" class="btn btn-primary">Save checked details</button>
+        <a href="{{ back_url }}">{{ 'Return to Tax Evidence' if detection_current else 'Continue without checking' }}</a>
+      </form>
+    </div>
+  </details>
+  {% endif %}
+  {% if document.evidence_path %}
+  <details class="gainz-interview-details"><summary>Show local source path</summary><div class="gainz-details-body"><p class="text-break">{{ document.evidence_path }}</p></div></details>
+  {% endif %}
+  {% if pdf_review %}
+  <details class="gainz-interview-details"{% if not pdf_review.candidate %} open{% endif %}>
+    <summary>PDF text findings{% if pdf_review.candidate %} (unverified){% endif %}</summary>
+    <div class="gainz-details-body">
+      <p>{{ pdf_review.note }}</p>
+      {% if pdf_review.candidate %}
+      <dl>
+        {% for field in pdf_review.candidate.matched_fields %}
+        <dt>{{ field|replace('_', ' ')|capitalize }} ({{ pdf_review.candidate.year }})</dt>
+        <dd>{{ pdf_review.candidate[field ~ '_display'] }}. {{ pdf_review.candidate.field_provenance[field]|join(' / ') }}</dd>
+        {% endfor %}
+      </dl>
+      {% endif %}
+    </div>
+  </details>
+  {% endif %}
+  {% if checking_details %}
+  <a href="{{ url_for('tax_filing_review_blueprint.evidence_facts', evidence_id=document.evidence_id, guided=1 if guided else 0, return_to=return_to) }}">Review individual document facts</a>
+  {% if not detection_available %}<p role="status">The source document is unavailable. Restore it before checking its details.</p><a href="{{ back_url }}">Return to Tax Evidence</a>{% endif %}
+  {% else %}
+  <form method="post" class="gainz-question-panel" data-save-once>
+    <label for="fact-year">Tax year</label><input id="fact-year" name="year" type="number" min="2009" max="2100" class="form-control" value="{{ values.get('year', document.year or '') }}" required>
+    <label for="fact-field">Fact checked</label><select id="fact-field" name="field" class="form-control">{% for value, label in fact_types.items() %}<option value="{{ value }}" {% if values.get('field') == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+    <label for="fact-value">Documented USD amount (leave blank for a present/confirmed fact)</label><input id="fact-value" name="value" type="number" step="0.01" class="form-control" value="{{ values.get('value', '') }}">
+    <label for="fact-scope">Scope (for example, all Schedule D capital assets, federal account, or state)</label><input id="fact-scope" name="scope" class="form-control" value="{{ values.get('scope', '') }}" required>
+    <label for="fact-locator">Source page, line, sheet, or cell</label><input id="fact-locator" name="source_locator" class="form-control" value="{{ values.get('source_locator', '') }}" required>
+    <label for="fact-reviewer">Reviewed by</label><input id="fact-reviewer" name="reviewed_by" class="form-control" value="{{ values.get('reviewed_by', '') }}" required>
+    <label><input name="confirmed" type="checkbox" class="gainz-native-checkbox" required> I checked this fact and its tax year against the document.</label>
+    <button type="submit" class="btn btn-primary">Record reviewed fact</button>
+  </form>
+  <details class="gainz-interview-details"><summary>Reviewed facts and history ({{ facts|length }})</summary><div class="gainz-details-body">
+    {% for fact in facts %}<article><h2>{{ fact.year }}: {{ fact.field_label }}</h2><p>{{ fact.value }}; {{ fact.scope }}. {{ fact.source_locator }}. Recorded by {{ fact.reviewed_by }} on {{ fact.reviewed_at }}. {{ 'Source changed; needs review' if fact.source_changed else fact.state }}.</p>
+      {% if fact.state == 'confirmed' %}<form method="post"><input type="hidden" name="action" value="retract"><input type="hidden" name="fact_id" value="{{ fact.fact_id }}"><label>Reason for retraction<input name="reason" class="form-control" required></label><label>Retracted by<input name="reviewed_by" class="form-control" required></label><button type="submit" class="btn btn-outline-danger">Retract this fact; retain history</button></form>{% endif %}
+    </article>{% else %}<p>No reviewed facts yet.</p>{% endfor %}
+  </div></details>
+  <a class="btn btn-outline-primary" href="{{ back_url }}">Return to tax evidence</a>
+  {% endif %}
+</section>
+{% endblock %}

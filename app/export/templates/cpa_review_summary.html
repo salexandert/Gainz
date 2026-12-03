@@ -1,0 +1,17 @@
+<details class="gainz-interview-details">
+  <summary>CPA handoff brief &middot; {{ packet_preview.cpa_review_brief.years|length }} tax year{% if packet_preview.cpa_review_brief.years|length != 1 %}s{% endif %} &middot; {{ packet_preview.cpa_review_brief.request_count }} open request{% if packet_preview.cpa_review_brief.request_count != 1 %}s{% endif %}</summary>
+  <div class="gainz-details-body">
+    <p>The packet includes <code>CPA_REVIEW_BRIEF.md</code> with year-specific limits and records to request. This is a review workpaper, not filing approval.</p>
+    {% if packet_preview.missing_transaction_source_count %}
+    <p role="status"><strong>{{ packet_preview.missing_transaction_source_count }} original transaction file(s) unavailable.</strong> Restore them before a complete handoff. Draft packets list their missing paths rather than silently omitting them.</p>
+    {% endif %}
+    {% for year in packet_preview.cpa_review_brief.years %}
+    <section aria-labelledby="cpa-year-{{ year.year }}">
+      <h3 id="cpa-year-{{ year.year }}">{{ year.year }} &middot; {{ year.status }}</h3>
+      <p>{{ year.next_action }}</p>
+      <p>{{ year.sale_transaction_count }} sale transaction{% if year.sale_transaction_count != 1 %}s{% endif %}; {{ year.sales_missing_basis_count }} still lack complete basis. Filed comparison: {{ year.filed_comparison }}.</p>
+    </section>
+    {% else %}<p>No tax years have been established by the current records.</p>{% endfor %}
+    <p>Reference-only evidence is not delivered with the packet. Arrange secure sharing of any documents the professional needs.</p>
+  </div>
+</details>

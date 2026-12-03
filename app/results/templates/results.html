@@ -1,0 +1,237 @@
+{% extends "base_site.html" %}
+
+{% block title %}Results{% endblock %}
+
+{% block content %}
+<section class="gainz-interview" aria-labelledby="results-title">
+  <header class="gainz-interview-heading">
+    <p class="gainz-question-count">Stage 5: Results</p>
+    {% if question == 'price' %}
+    <h1 id="results-title">How should Gainz value your declared holdings?</h1>
+    <p>Choose whether to enter prices offline, request public market prices, or review the results without a current-value estimate.</p>
+    {% else %}
+    <h1 id="results-title">What do your declared holdings show{% if holdings_performance.balance_cutoff %} for {{ holdings_performance.balance_cutoff }}{% endif %}?</h1>
+    <p>This is Gainz's best documented estimate using your declared quantities, saved prices, and supported remaining acquisition lots.</p>
+    {% endif %}
+  </header>
+  {% if holdings_performance.balance_scope_note %}<p class="gainz-inline-note">{{ holdings_performance.balance_scope_note }}</p>{% endif %}
+
+  {% if price_status == 'network_acknowledgement_required' %}
+  <div class="gainz-inline-error" role="alert" tabindex="-1" data-focus-on-load>
+    Confirm the public-price request before Gainz connects to Coinbase Exchange.
+  </div>
+  {% elif price_status == 'invalid' %}
+  <div class="gainz-inline-error" role="alert" tabindex="-1" data-focus-on-load>
+    Enter a positive USD price{% if request.args.get('asset') %} for {{ request.args.get('asset') }}{% endif %}.
+  </div>
+  {% elif price_status == 'empty' %}
+  <div class="gainz-inline-error" role="alert" tabindex="-1" data-focus-on-load>Enter at least one USD price, or choose another valuation option.</div>
+  {% elif price_status == 'refresh_failed' %}
+  <div class="gainz-inline-error" role="alert" tabindex="-1" data-focus-on-load>
+    Gainz could not retrieve public prices. Your saved data was not changed. Enter prices manually or continue without a current estimate.
+  </div>
+  {% elif price_status == 'saved' %}
+  <div class="gainz-inline-success" role="status">Saved {{ updated }} manual price{% if updated != '1' %}s{% endif %} locally.</div>
+  {% elif price_status == 'refreshed' %}
+  <div class="gainz-inline-success" role="status">
+    Saved {{ updated }} public price snapshot{% if updated != '1' %}s{% endif %} locally.{% if failed and failed != '0' %} {{ failed }} price request{% if failed != '1' %}s{% endif %} failed.{% endif %}
+    {% for row in public_price_rows %}<small class="gainz-price-receipt">{{ row.asset }}: {{ row.current_price_display }} from {{ row.price_source }}, {{ row.price_as_of }}</small>{% endfor %}
+  </div>
+  {% elif price_status == 'skipped' %}
+  <div class="gainz-inline-note" role="status">Current-price estimation was skipped. Gainz will not label an old imported price as today's value.</div>
+  {% endif %}
+
+  {% if not holdings_performance.has_holdings_declaration %}
+  <div class="gainz-question-panel">
+    <h2>Current holdings are not available yet</h2>
+    <p>Return to Current Holdings and save the assets and quantities you hold now.</p>
+    <a class="btn btn-primary" href="{{ url_for('holdings_accounting_blueprint.holdings_accounting', guided=1, mode='declare') }}">Enter current holdings</a>
+  </div>
+  {% elif not holdings_performance.has_declared_holdings %}
+  <div class="gainz-question-panel">
+    <h2>{% if holdings_performance.balance_scope_note %}You declared zero crypto holdings for {{ holdings_performance.balance_cutoff }}{% else %}You declared no current crypto holdings{% endif %}</h2>
+    <p>The declared balance has $0 value and no remaining acquisition cost. This does not confirm what you own on any other date. Past sales, gains, losses, evidence gaps, and professional directions remain part of this review.</p>
+    <dl class="gainz-impact-receipt">
+      <div><dt>Value of declared balance</dt><dd>$0.00</dd></div>
+      <div><dt>Supported remaining cost</dt><dd>$0.00</dd></div>
+      <div><dt>Calculated taxable activity</dt><dd>{{ audit_readiness.metrics.form_8949_rows }} Form 8949 row{% if audit_readiness.metrics.form_8949_rows != 1 %}s{% endif %}</dd></div>
+      <div><dt>Reconciliation status</dt><dd>{{ audit_readiness.status }}</dd></div>
+    </dl>
+    {% if audit_readiness.calculation_scope.sales_missing_basis_count %}<p class="gainz-inline-note">Only the supported portion of sales is included in calculated activity. {{ audit_readiness.calculation_scope.sales_missing_basis_count }} sale transaction{% if audit_readiness.calculation_scope.sales_missing_basis_count != 1 %}s{% endif %} still lack complete acquisition support.</p>{% endif %}
+    <form method="POST" action="{{ url_for('results_blueprint.continue_to_export') }}">
+      <div class="gainz-sticky-actions">
+        <a class="btn btn-link" href="{{ url_for('holdings_accounting_blueprint.holdings_accounting', guided=1, mode='declare') }}">Edit current holdings</a>
+        <button class="btn btn-primary" type="submit">Continue to Export</button>
+      </div>
+    </form>
+  </div>
+  {% elif question == 'price' %}
+  <div class="gainz-question-panel" data-price-choice-panel>
+    <p class="gainz-question-why"><strong>Why Gainz asks:</strong> a current price is needed to estimate what your declared holdings may be worth now. It does not change filed gains or losses.</p>
+    <fieldset class="gainz-choice-list">
+      <legend class="sr-only">Choose a current price method</legend>
+      <label class="gainz-choice-option">
+        <input type="radio" name="price_method" value="manual" checked>
+        <span><strong>Enter prices manually</strong><small>Recommended for a completely offline review.</small></span>
+      </label>
+      <label class="gainz-choice-option">
+        <input type="radio" name="price_method" value="public">
+        <span><strong>Request public prices</strong><small>Gainz will contact Coinbase Exchange only after you confirm.</small></span>
+      </label>
+      <label class="gainz-choice-option">
+        <input type="radio" name="price_method" value="skip">
+        <span><strong>Skip the current-value estimate</strong><small>Continue with basis and readiness results only.</small></span>
+      </label>
+    </fieldset>
+
+    <form class="gainz-price-method is-active" data-price-method="manual" method="POST" action="{{ url_for('results_blueprint.save_prices') }}">
+      <input type="hidden" name="guided" value="1">
+      <div class="gainz-price-input-grid">
+        {% for row in holdings_performance.rows %}
+        <div class="form-group">
+          <label for="price_{{ row.asset }}">{{ row.asset }} price in USD</label>
+          <input id="price_{{ row.asset }}" name="price_{{ row.asset }}" type="number" min="0" step="any" class="form-control" value="{% if row.price_kind in ['manual', 'public'] %}{{ row.current_price }}{% endif %}" placeholder="Enter current price">
+          {% if row.price_kind == 'imported' %}
+          <small>Estimate using imported price from {{ row.price_as_of }}: {{ row.current_price_display }}. This is not a current market price.</small>
+          {% elif row.current_price > 0 %}
+          <small>{{ row.price_label }} as of {{ row.price_as_of }}.</small>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      <div class="gainz-sticky-actions">
+        <a class="btn btn-link" href="{{ url_for('tax_filing_review_blueprint.index', guided=1) }}">Back</a>
+        <button class="btn btn-primary" type="submit">Save prices and review results</button>
+      </div>
+    </form>
+
+    <form class="gainz-price-method" data-price-method="public" method="POST" action="{{ url_for('results_blueprint.refresh_prices') }}" hidden>
+      <div class="gainz-network-consent">
+        <input id="results_network_acknowledged" class="gainz-native-checkbox" type="checkbox" name="network_acknowledged" value="1">
+        <label for="results_network_acknowledged">Allow this one public price request to Coinbase Exchange</label>
+      </div>
+      <p class="text-muted">Gainz sends public asset symbols such as BTC-USD. It does not send quantities, transactions, holdings, tax records, or evidence files.</p>
+      <div class="gainz-sticky-actions">
+        <a class="btn btn-link" href="{{ url_for('tax_filing_review_blueprint.index', guided=1) }}">Back</a>
+        <button class="btn btn-primary" type="submit" data-network-submit disabled>Request prices and review results</button>
+      </div>
+    </form>
+
+    <form class="gainz-price-method" data-price-method="skip" method="POST" action="{{ url_for('results_blueprint.skip_prices') }}" hidden>
+      <p>Gainz will continue without presenting an old transaction price as today's value.</p>
+      <div class="gainz-sticky-actions">
+        <a class="btn btn-link" href="{{ url_for('tax_filing_review_blueprint.index', guided=1) }}">Back</a>
+        <button class="btn btn-primary" type="submit">Continue without a current estimate</button>
+      </div>
+    </form>
+  </div>
+  {% else %}
+  <div class="gainz-results-cards" aria-label="Current holdings estimate summary">
+    <article>
+      <span>Estimated current value</span>
+      {% if holdings_performance.current_values_skipped %}
+      <strong>Skipped</strong>
+      <small>No current-value estimate is being shown.</small>
+      {% else %}
+      <strong>{{ holdings_performance.estimated_market_value_display }}</strong>
+      <small>{{ holdings_performance.priced_asset_count }} of {{ holdings_performance.declared_asset_count }} declared assets have a current saved price</small>
+      {% endif %}
+    </article>
+    <article>
+      <span>Supported recorded cost</span>
+      <strong>{{ holdings_performance.supported_basis_display }}</strong>
+      <small>Only supported remaining buy lots are included.</small>
+    </article>
+    <article>
+      <span>Estimated change on supported basis</span>
+      <strong>{{ holdings_performance.supported_gain_loss_display }}</strong>
+      <small>Unrealized estimate only. This is not a filed gain or tax due.</small>
+    </article>
+    <article>
+      <span>Calculated taxable activity</span>
+      {% if audit_readiness.input_reliability.calculated_totals_suppressed %}
+      <strong>Totals suppressed</strong>
+      <small>Correct the blocking input-integrity issue before relying on calculated tax activity.</small>
+      {% else %}
+      <strong>{{ audit_readiness.metrics.form_8949_rows }} Form 8949 row{% if audit_readiness.metrics.form_8949_rows != 1 %}s{% endif %}</strong>
+      <small>{{ audit_readiness.metrics.form_8949_gain_loss }} calculated gain/loss. This is not a filed total.</small>
+      {% endif %}
+    </article>
+  </div>
+
+  <div class="gainz-results-readiness">
+    <div>
+      <span>Reconciliation status</span>
+      <strong>{{ audit_readiness.status }}</strong>
+      <p>{{ audit_readiness.summary }}</p>
+    </div>
+    <dl aria-label="Open reconciliation items">
+      <div><dt>Missing-basis items</dt><dd>{{ gap_summary.missing_basis }}</dd></div>
+      <div><dt>Holdings gaps</dt><dd>{{ gap_summary.holdings }}</dd></div>
+      <div><dt>Import warnings</dt><dd>{{ gap_summary.warnings }}</dd></div>
+      <div><dt>Tax years needing evidence review</dt><dd>{{ gap_summary.tax_years }}</dd></div>
+    </dl>
+  </div>
+
+  <details class="gainz-interview-details">
+    <summary>Review calculated taxable activity by year</summary>
+    {% if taxable_activity_rows %}
+    <div class="gainz-tax-activity-list">
+      {% for row in taxable_activity_rows %}
+      <article>
+        <header><strong>{{ row.year }}</strong><span>{{ row.calculated_rows }} calculated row{% if row.calculated_rows != 1 %}s{% endif %}</span></header>
+        <dl>
+          <div><dt>Calculated proceeds</dt><dd>{{ row.calculated_proceeds_display }}</dd></div>
+          <div><dt>Calculated cost basis</dt><dd>{{ row.calculated_cost_basis_display }}</dd></div>
+          <div><dt>Calculated gain/loss</dt><dd>{{ row.calculated_gain_loss_display }}</dd></div>
+          <div><dt>Filed comparison</dt><dd>{{ row.status }}</dd></div>
+        </dl>
+        <p>Calculated values come from imported transaction records. Filed values remain separate until confirmed from tax evidence.</p>
+      </article>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p>No calculated disposition rows are available yet.</p>
+    {% endif %}
+  </details>
+
+  <details class="gainz-interview-details">
+    <summary>Review estimate by asset</summary>
+    <div class="gainz-results-asset-list">
+      {% for row in holdings_performance.rows %}
+      <article>
+        <header><strong>{{ row.declared_quantity_display }} {{ row.asset }}</strong><span>{{ row.estimated_market_value_display }}</span></header>
+        <p>{{ row.summary }}</p>
+        <dl>
+          <div><dt>{% if row.has_current_price %}Current price used{% else %}Reference price{% endif %}</dt><dd>{{ row.current_price_display }}</dd></div>
+          <div><dt>Price date</dt><dd>{{ row.price_as_of }}</dd></div>
+          <div><dt>Supported basis</dt><dd>{{ row.supported_basis_display }}</dd></div>
+          <div><dt>Basis coverage</dt><dd>{{ row.basis_coverage_display }}</dd></div>
+        </dl>
+      </article>
+      {% if not row.has_current_price and row.reference_market_value is not none and not holdings_performance.current_values_skipped %}<p class="gainz-historical-price-note">Historical reference estimate: {{ row.reference_market_value_display }}. This is not included in estimated current value.</p>{% endif %}
+      {% endfor %}
+    </div>
+  </details>
+
+  {% if holdings_performance.assets_with_unknown_basis %}
+  <details class="gainz-interview-details gainz-conservative-scenario">
+    <summary>Review an optional conservative unknown-basis scenario</summary>
+    <p>If unsupported declared holdings were treated as having $0 documented basis, the estimated value minus supported cost would be {{ holdings_performance.conservative_gain_estimate_display }}.</p>
+    <p><strong>This is not a filing position, a resolved basis claim, or Gainz's recommended default.</strong> Use it only as a clearly labeled review scenario when source history cannot be supported and professional direction is still needed.</p>
+  </details>
+  {% endif %}
+
+  <div class="gainz-distinction-note">
+    <strong>Keep these numbers separate:</strong> filed totals come from confirmed tax evidence; current holdings performance is an unrealized estimate; conservative scenarios show the effect of unsupported basis assumptions.
+  </div>
+
+  <form method="POST" action="{{ url_for('results_blueprint.continue_to_export') }}">
+    <div class="gainz-sticky-actions">
+      <a class="btn btn-link" href="{{ url_for('results_blueprint.index', guided=1, question='price') }}">Change price method</a>
+      <button class="btn btn-primary" type="submit">Continue to Export</button>
+    </div>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

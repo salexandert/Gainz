@@ -1,7 +1,11 @@
 import subprocess
 import sys
+import hashlib
+import json
+import zipfile
 from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 PRIVATE_PATH_PARTS = {
     "saves",
@@ -34,10 +38,11 @@ PUBLIC_CSV_PREFIXES = (
 def tracked_files():
     result = subprocess.run(
         ["git", "ls-files"],
-        check=True,
         capture_output=True,
         text=True,
+        cwd=REPO_ROOT,
     )
+    assert result.returncode == 0, result.stderr
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
@@ -83,7 +88,7 @@ def test_public_text_files_do_not_reference_private_local_data():
     for path in tracked_files():
         if path == "Tests/test_public_repo_safety.py":
             continue
-        file_path = Path(path)
+        file_path = REPO_ROOT / path
         if not file_path.exists():
             continue
         if file_path.suffix.lower() not in searchable_suffixes:
@@ -94,6 +99,22 @@ def test_public_text_files_do_not_reference_private_local_data():
                 offenders.append(f"{path}: {marker}")
 
     assert offenders == []
+
+
+def test_synthetic_sample_packet_brief_checksums_and_private_paths():
+    sample = REPO_ROOT / 'docs/assets/downloads/gainz-synthetic-audit-packet-sample.zip'
+    metadata = json.loads(sample.with_suffix('.json').read_text(encoding='utf-8'))
+    assert hashlib.sha256(sample.read_bytes()).hexdigest() == metadata['sha256']
+    with zipfile.ZipFile(sample) as archive:
+        assert 'CPA_REVIEW_BRIEF.md' in archive.namelist()
+        assert '03_manifests/cpa_review_brief.json' in archive.namelist()
+        for line in archive.read('03_manifests/SHA256SUMS.txt').decode().splitlines():
+            digest, path = line.split('  ', 1)
+            assert hashlib.sha256(archive.read(path)).hexdigest() == digest
+        for name in archive.namelist():
+            if name.endswith(('.md', '.txt', '.csv', '.json')):
+                text = archive.read(name).decode('utf-8')
+                assert not any(marker in text for marker in SENSITIVE_TEXT_MARKERS)
 
 
 def test_generated_wiki_pages_use_public_docs(tmp_path):

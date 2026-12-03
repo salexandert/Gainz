@@ -1,0 +1,33 @@
+{% extends 'base_site.html' %}
+{% block content %}
+<section class="card"><div class="card-body">
+  <h1>Check source coverage</h1>
+  <p>Source rows can produce multiple crypto legs. Retained plus excluded plus pending legs must account for the normalized source. USD values below are source values, not taxable gains.</p>
+  {% if receipt %}<p class="alert alert-success" role="status">Decision saved in revision {{ receipt }}. Both records remain intact.</p>{% endif %}
+  {% if error %}<p class="alert alert-danger" role="alert">{{ error }}</p>{% endif %}
+  {% for source in coverage %}
+  <details class="gainz-interview-details"><summary>{{ source.name }}: {{ source.status }}</summary><div class="gainz-details-body">
+    {% if source.source_rows is none %}<p>Source counts could not be verified.</p>{% else %}
+    <p>{{ source.source_rows }} source rows; {{ source.normalized_legs }} normalized legs; {{ source.retained_legs }} retained; {{ source.excluded_legs }} excluded; {{ source.pending_legs }} pending.</p>
+    <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Asset</th><th>Source quantity / USD</th><th>Retained quantity / USD</th><th>Excluded quantity / USD</th><th>Pending quantity / USD</th><th>Unaccounted quantity / USD</th></tr></thead><tbody>
+    {% for row in source.assets %}<tr><td>{{ row.asset }}</td><td>{{ row.source_quantity }} / {{ row.source_net_usd|round(2) }}</td><td>{{ row.retained_quantity }} / {{ row.retained_net_usd|round(2) }}</td><td>{{ row.excluded_quantity }} / {{ row.excluded_net_usd|round(2) }}</td><td>{{ row.pending_quantity }} / {{ row.pending_net_usd|round(2) }}</td><td>{{ row.quantity_difference|round(10) }} / {{ row.net_usd_difference|round(2) }}{% if row.unknown_values %}; {{ row.unknown_values }} unknown USD values{% endif %}</td></tr>{% endfor %}
+    </tbody></table></div>
+    {% for issue in source.issues %}<p>Row {{ issue.source_row }}: {{ issue.quantity }} {{ issue.asset }}. {{ issue.reason }}</p>{% endfor %}
+    {% endif %}
+  </div></details>
+  {% else %}<p>No readable CSV sources are available for coverage checks.</p>{% endfor %}
+  <h2>Are these separate events?</h2>
+  <p>Similar timing and amounts do not prove duplication. Check both source IDs, fees, and ownership context. Keeping both records does not confirm their tax classification.</p>
+  {% for candidate in candidates[:1] %}
+  <div class="table-responsive"><table class="table"><thead><tr><th>Evidence</th><th>First event</th><th>Second event</th></tr></thead><tbody>
+    {% for field in ['source', 'row', 'id', 'date', 'type', 'asset', 'quantity', 'gross_usd', 'fee_usd', 'net_usd'] %}<tr><th>{{ field|replace('_', ' ')|title }}</th><td>{{ candidate.left[field] }}</td><td>{{ candidate.right[field] }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  <form method="post" data-save-once><input type="hidden" name="item_id" value="{{ candidate.item_id }}"><label for="duplicate-note">What evidence supports your decision?</label><textarea id="duplicate-note" name="note" class="form-control" required>{{ pending_note if error else candidate.review.note }}</textarea>
+    <div class="gainz-sticky-actions"><button class="btn btn-primary" name="decision" value="keep_both">These are separate events; keep both</button>
+    <button class="btn btn-outline-primary" name="decision" value="needs_research">I cannot confirm yet; keep for research</button></div>
+  </form>
+  <p>If one export duplicates another, review the source-removal controls below. Gainz will save a revision; it will not delete your CSV.</p>
+  {% else %}<p>No unreviewed row-pair candidates remain.</p>{% endfor %}
+  <a class="btn btn-outline-primary" href="{{ url_for('import_transactions_blueprint.import_wizard', guided=1 if guided else 0) }}#source-review">Return to source review / removal</a>
+</div></section>
+{% endblock %}

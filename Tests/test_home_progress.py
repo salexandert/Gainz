@@ -3,6 +3,11 @@ import unittest
 
 from app import create_app
 from app.home.routes import _home_progress, _stage_context
+from app.services.holdings_performance_service import get_holdings_performance_summary
+from app.services.guided_interview_service import (
+    build_guided_interview,
+    mark_guided_sources_complete,
+)
 from configs.config import config_dict
 from transaction import Buy, Sell
 from transactions import Transactions
@@ -33,15 +38,23 @@ def progress_for(transactions):
 def render_home_page(transactions, selected_stage_number=None):
     app = create_app(config_dict["Debug"], selenium=True)
     with app.test_request_context("/home/"):
+        if transactions.transactions:
+            mark_guided_sources_complete(transactions)
         home_progress = _home_progress(transactions)
         audit_readiness = get_audit_readiness_summary(transactions)
         return app.jinja_env.get_template("home.html").render(
             home_progress=home_progress,
             audit_readiness=audit_readiness,
+            holdings_performance=get_holdings_performance_summary(transactions),
             stage_context=_stage_context(
                 home_progress,
                 audit_readiness,
                 selected_stage_number=selected_stage_number,
+            ),
+            guided_shell=True,
+            guided_interview=build_guided_interview(
+                transactions,
+                viewed_stage=selected_stage_number,
             ),
             store_url=None,
             support_url=None,
@@ -142,17 +155,16 @@ class HomeProgressTests(unittest.TestCase):
         rendered = render_home_page(transactions)
 
         self.assertIn("Guided Reconciliation", rendered)
-        self.assertIn("Reconciliation stages", rendered)
-        self.assertIn("Show status details", rendered)
-        self.assertIn("Examples", rendered)
-        self.assertIn("Reference-only evidence lists file paths", rendered)
-        self.assertIn("Done when", rendered)
-        self.assertIn("Open Review Groups", rendered)
-        self.assertNotIn("gainz-home-flow-heading", rendered)
-        self.assertNotIn("gainz-home-flow-detail", rendered)
-        self.assertNotIn("Start by importing source files.", rendered)
-        self.assertIn("gainz-stage-step is-ready is-selected", rendered)
-        self.assertEqual(3, rendered.count("gainz-stage-step is-complete"))
+        self.assertIn('aria-label="Guided reconciliation progress"', rendered)
+        self.assertIn("Show reconciliation status", rendered)
+        self.assertIn("Source Files", rendered)
+        self.assertIn("Current Holdings", rendered)
+        self.assertIn("Resolve Gaps", rendered)
+        self.assertIn("Tax Evidence", rendered)
+        self.assertIn("Results", rendered)
+        self.assertIn("Export", rendered)
+        self.assertNotIn("Reconciliation stages", rendered)
+        self.assertEqual(4, rendered.count("is-complete"))
 
     def test_home_stage_context_defaults_to_import_for_empty_state(self):
         progress = progress_for(empty_transactions())
@@ -261,14 +273,10 @@ class HomeProgressTests(unittest.TestCase):
     def test_home_page_renders_locked_preview_without_alternate_active_stage(self):
         rendered = render_home_page(empty_transactions(), selected_stage_number=4)
 
-        self.assertIn("Preview: ", rendered)
-        self.assertIn("This step is locked for now.", rendered)
-        self.assertIn("is-waiting is-previewed", rendered)
-        self.assertIn("gainz-stage-step is-current is-selected", rendered)
-        self.assertIn("Go to Step 1", rendered)
-        self.assertNotIn("Back to current step", rendered)
-        self.assertNotIn("Previous step", rendered)
-        self.assertNotIn("Next step", rendered)
+        self.assertIn("Where are your crypto transaction records?", rendered)
+        self.assertIn("data-locked-stage", rendered)
+        self.assertIn("Future stages are locked. Complete Source Files to continue.", rendered)
+        self.assertNotIn("Preview:", rendered)
 
     def test_home_page_hides_advanced_sidebar_tools_during_guided_reconciliation(self):
         rendered = render_home_page(empty_transactions())
