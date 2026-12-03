@@ -115,7 +115,8 @@ def test_resolved_label_cannot_hide_an_existing_basis_gap():
     assert any(row['item_id'] == item['item_id'] for row in updated['taxpayer_requests'])
 
 
-def test_relative_and_absolute_source_references_are_one_deliverable(tmp_path):
+def test_relative_and_absolute_source_references_are_one_deliverable(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     source = tmp_path / 'synthetic.csv'
     source.write_text('Synthetic source', encoding='utf-8')
     data = synthetic_case()
