@@ -773,7 +773,8 @@ def main():
     temp_dir = tempfile.mkdtemp(prefix="gainz-release-qa-")
     launched = False
     try:
-        temp_path = Path(temp_dir)
+        # Use the same canonical spelling as the app's data directory on Windows.
+        temp_path = Path(temp_dir).resolve()
         zip_path = temp_path / args.asset
         checksum_path = temp_path / f"{args.asset}.sha256"
 
