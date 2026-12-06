@@ -856,6 +856,10 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except urllib.error.HTTPError as exc:
+        print(f"Packaged workflow failed at {exc.geturl()}: HTTP {exc.code}: "
+              f"{exc.read(1000).decode('utf-8', errors='replace')}", file=sys.stderr)
+        sys.exit(1)
     except Exception as exc:
         print(f"Downloaded release ZIP check failed: {exc}", file=sys.stderr)
         sys.exit(1)
